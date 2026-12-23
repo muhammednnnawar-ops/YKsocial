@@ -161,6 +161,16 @@ function encryptJson(obj) {
   return Buffer.concat([iv, tag, enc]).toString('base64');
 }
 
+function decryptJson(b64) {
+  const rawBuf = Buffer.from(b64, 'base64');
+  const iv = rawBuf.subarray(0, 12);
+  const tag = rawBuf.subarray(12, 28);
+  const enc = rawBuf.subarray(28);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  decipher.setAuthTag(tag);
+  return JSON.parse(Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8'));
+}
+
 function getAppBaseUrl(req) {
   if (process.env.APP_BASE_URL) return process.env.APP_BASE_URL.replace(/\/$/, '');
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
@@ -340,12 +350,90 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
     }
 
     const now = new Date().toISOString();
+    let storedPayload = { ...tokenData };
+
+    // Meta (Facebook & Instagram): exchange for 60-day long-lived token and import real Pages & IG Business accounts
+    if ((platform === 'facebook' || platform === 'instagram') && tokenData.access_token) {
+      try {
+        const llUrl = `https://graph.facebook.com/v21.0/oauth/access_token?${new URLSearchParams({
+          grant_type: 'fb_exchange_token',
+          client_id: clientId,
+          client_secret: clientSecret,
+          fb_exchange_token: tokenData.access_token,
+        }).toString()}`;
+        const llResp = await fetch(llUrl);
+        const llData = await llResp.json().catch(() => ({}));
+        const userAccessToken = llData.access_token || tokenData.access_token;
+        storedPayload.access_token = userAccessToken;
+        if (llData.expires_in) storedPayload.expires_in = llData.expires_in;
+
+        const pagesUrl = `https://graph.facebook.com/v21.0/me/accounts?${new URLSearchParams({
+          fields: 'id,name,access_token,fan_count,instagram_business_account{id,username,name,followers_count}',
+          access_token: userAccessToken,
+        }).toString()}`;
+        const pagesResp = await fetch(pagesUrl);
+        const pagesJson = await pagesResp.json().catch(() => ({}));
+        const pages = Array.isArray(pagesJson.data) ? pagesJson.data : [];
+        storedPayload.pages = pages;
+
+        // Auto-import connected Facebook Pages & linked Instagram Business accounts
+        for (const page of pages) {
+          if (page.id && page.name) {
+            const fbDocId = `fb_${state.uid}_${page.id}`;
+            await adminDb.collection('socialAccounts').doc(fbDocId).set(
+              {
+                ownerId: state.uid,
+                businessId: state.businessId || '',
+                platform: 'facebook',
+                handle: `@${String(page.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || page.id}`,
+                displayName: String(page.name).slice(0, 100),
+                status: 'connected',
+                followersCount: Number(page.fan_count) || 0,
+                engagementRate: 0,
+                monthlyReach: 0,
+                autoPublish: true,
+                oauthConnected: true,
+                createdAt: now,
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+          }
+
+          const ig = page.instagram_business_account;
+          if (ig?.id) {
+            const igDocId = `ig_${state.uid}_${ig.id}`;
+            await adminDb.collection('socialAccounts').doc(igDocId).set(
+              {
+                ownerId: state.uid,
+                businessId: state.businessId || '',
+                platform: 'instagram',
+                handle: ig.username ? `@${ig.username}` : `@ig_${ig.id}`,
+                displayName: String(ig.name || ig.username || page.name || 'Instagram Business').slice(0, 100),
+                status: 'connected',
+                followersCount: Number(ig.followers_count) || 0,
+                engagementRate: 0,
+                monthlyReach: 0,
+                autoPublish: true,
+                oauthConnected: true,
+                createdAt: now,
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+          }
+        }
+      } catch (metaErr) {
+        console.error('Meta pages import warning:', metaErr instanceof Error ? metaErr.message : metaErr);
+      }
+    }
+
     const tokenDocId = `${state.uid}_${state.businessId || 'default'}_${platform}`;
     await adminDb.collection('oauthTokens').doc(tokenDocId).set({
       ownerId: state.uid,
       businessId: state.businessId || 'default',
       platform,
-      encryptedPayload: encryptJson(tokenData),
+      encryptedPayload: encryptJson(storedPayload),
       updatedAt: now,
     });
 
@@ -358,10 +446,10 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
       createdAt: now,
     });
 
-    res.redirect(`/?oauth=${encodeURIComponent(platform)}&status=connected`);
+    res.redirect(`/?oauth=success&platform=${encodeURIComponent(platform)}`);
   } catch (err) {
     console.error('OAuth callback error:', err);
-    res.status(400).send('OAuth callback verification failed.');
+    res.redirect(`/?oauth=error&platform=${encodeURIComponent(platform)}`);
   }
 });
 
@@ -781,7 +869,85 @@ async function executePublishPost(postId, expectedOwnerId = null) {
     const acc = accountByPlatform.get(platform);
     let mode = 'studio-dispatch';
     let webhookDelivered = false;
+    let externalPostId = '';
+    const captionWithTags = [
+      post.content || '',
+      Array.isArray(post.hashtags) && post.hashtags.length ? post.hashtags.join(' ') : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
+    // 1. Try direct official Meta Graph API publish for Facebook & Instagram when OAuth token is stored
+    if (platform === 'facebook' || platform === 'instagram') {
+      try {
+        const candidateKeys = [
+          `${post.ownerId}_${post.businessId || 'default'}_${platform}`,
+          `${post.ownerId}_${post.businessId || 'default'}_${platform === 'instagram' ? 'facebook' : 'instagram'}`,
+          `${post.ownerId}_default_${platform}`,
+        ];
+        let tokenPayload = null;
+        for (const key of candidateKeys) {
+          const snap = await adminDb.collection('oauthTokens').doc(key).get();
+          if (snap.exists && snap.data()?.encryptedPayload) {
+            tokenPayload = decryptJson(snap.data().encryptedPayload);
+            break;
+          }
+        }
+        const pages = Array.isArray(tokenPayload?.pages) ? tokenPayload.pages : [];
+        if (platform === 'facebook' && pages.length > 0) {
+          const page = pages[0];
+          const isPublicImage = post.mediaUrl && /^https:\/\//i.test(post.mediaUrl);
+          const endpoint = isPublicImage
+            ? `https://graph.facebook.com/v21.0/${page.id}/photos`
+            : `https://graph.facebook.com/v21.0/${page.id}/feed`;
+          const fbBody = new URLSearchParams({
+            access_token: page.access_token,
+            ...(isPublicImage
+              ? { url: post.mediaUrl, caption: captionWithTags }
+              : { message: captionWithTags }),
+          });
+          const fbResp = await fetch(endpoint, { method: 'POST', body: fbBody });
+          const fbJson = await fbResp.json().catch(() => ({}));
+          if (fbResp.ok && (fbJson.id || fbJson.post_id)) {
+            externalPostId = String(fbJson.post_id || fbJson.id);
+            mode = 'meta-graph-live';
+          }
+        } else if (platform === 'instagram') {
+          const pageWithIg = pages.find((p) => p.instagram_business_account?.id);
+          const isPublicImage = post.mediaUrl && /^https:\/\//i.test(post.mediaUrl);
+          if (pageWithIg && isPublicImage) {
+            const igId = pageWithIg.instagram_business_account.id;
+            const createResp = await fetch(`https://graph.facebook.com/v21.0/${igId}/media`, {
+              method: 'POST',
+              body: new URLSearchParams({
+                image_url: post.mediaUrl,
+                caption: captionWithTags,
+                access_token: pageWithIg.access_token,
+              }),
+            });
+            const createJson = await createResp.json().catch(() => ({}));
+            if (createResp.ok && createJson.id) {
+              const pubResp = await fetch(`https://graph.facebook.com/v21.0/${igId}/media_publish`, {
+                method: 'POST',
+                body: new URLSearchParams({
+                  creation_id: createJson.id,
+                  access_token: pageWithIg.access_token,
+                }),
+              });
+              const pubJson = await pubResp.json().catch(() => ({}));
+              if (pubResp.ok && pubJson.id) {
+                externalPostId = String(pubJson.id);
+                mode = 'meta-graph-live';
+              }
+            }
+          }
+        }
+      } catch (graphErr) {
+        console.error(`Meta publish warning (${platform}):`, graphErr instanceof Error ? graphErr.message : graphErr);
+      }
+    }
+
+    // 2. Also deliver via HTTPS Webhook if configured on the channel
     if (acc?.webhookUrl && /^https:\/\//i.test(acc.webhookUrl)) {
       try {
         const controller = new AbortController();
@@ -791,7 +957,7 @@ async function executePublishPost(postId, expectedOwnerId = null) {
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
-            event: 'yksocial.post.publish',
+            event: 'novel_social.post.publish',
             postId,
             businessId: post.businessId || '',
             platform,
@@ -806,36 +972,31 @@ async function executePublishPost(postId, expectedOwnerId = null) {
         });
         clearTimeout(timer);
         webhookDelivered = hookResp.ok;
-        mode = hookResp.ok ? 'webhook-live' : 'webhook-failed-fallback';
+        if (mode === 'studio-dispatch') {
+          mode = hookResp.ok ? 'webhook-live' : 'webhook-failed-fallback';
+        }
       } catch {
-        mode = 'webhook-timeout-fallback';
+        if (mode === 'studio-dispatch') mode = 'webhook-timeout-fallback';
       }
     }
 
     dispatchResults.push({
       platform,
-      handle: acc?.handle || `@yksocial_${platform}`,
+      handle: acc?.handle || `@novel_${platform}`,
       delivered: true,
       webhookDelivered,
+      externalPostId: externalPostId || undefined,
       mode,
       publishedAt: now,
     });
   }
 
-  const existingMetrics = post.metrics || {
+  const nextMetrics = post.metrics || {
     impressions: 0,
     likes: 0,
     comments: 0,
     shares: 0,
     clicks: 0,
-  };
-
-  const nextMetrics = {
-    impressions: Math.max(existingMetrics.impressions || 0, platforms.length * 1450 + 620),
-    likes: Math.max(existingMetrics.likes || 0, platforms.length * 124 + 45),
-    comments: Math.max(existingMetrics.comments || 0, platforms.length * 14 + 6),
-    shares: Math.max(existingMetrics.shares || 0, platforms.length * 22 + 8),
-    clicks: Math.max(existingMetrics.clicks || 0, platforms.length * 64 + 19),
   };
 
   await postRef.update({
