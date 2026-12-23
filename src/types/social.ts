@@ -12,7 +12,27 @@ export type NavSection =
   | 'media'
   | 'channels'
   | 'team'
-  | 'businesses';
+  | 'businesses'
+  | 'admin';
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'admin' | 'user';
+  status: 'active' | 'suspended';
+  plan: 'free' | 'pro' | 'agency';
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+export interface AppSettings {
+  appName: string;
+  announcement: string;
+  registrationOpen: boolean;
+  maintenanceMode: boolean;
+  updatedAt?: string;
+}
 
 export interface Business {
   id: string;

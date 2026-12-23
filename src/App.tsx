@@ -5,8 +5,10 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   query,
+  setDoc,
   updateDoc,
   where,
   type Unsubscribe,
@@ -26,11 +28,13 @@ import {
   Menu,
   Moon,
   PenSquare,
+  Shield,
   Sparkles,
   Sun,
   Users2,
   X,
 } from 'lucide-react';
+import { AdminView } from './components/AdminView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { AuthModal, type AuthMode } from './components/AuthModal';
 import { BusinessesView } from './components/BusinessesView';
@@ -99,6 +103,7 @@ export const App: React.FC = () => {
   const [needsExternalSignIn, setNeedsExternalSignIn] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<AuthMode | null>(null);
   const [previewMode, setPreviewMode] = useState(false);
+  const [globalAnnouncement, setGlobalAnnouncement] = useState('');
 
   // Live Firestore collections (only populated while authenticated)
   const [liveBusinesses, setLiveBusinesses] = useState<Business[]>([]);
@@ -181,6 +186,46 @@ export const App: React.FC = () => {
 
       setNeedsExternalSignIn(false);
       const uid = nextUser.uid;
+      const nowIso = new Date().toISOString();
+      const userIsAdmin = (nextUser.email || '').toLowerCase() === 'muhammednnnawar@gmail.com';
+
+      // Upsert user profile for Super Admin directory
+      const userRef = doc(db, 'users', uid);
+      getDoc(userRef)
+        .then((snap) => {
+          if (snap.exists()) {
+            return updateDoc(userRef, {
+              email: nextUser.email || '',
+              displayName: nextUser.displayName || nextUser.email || 'User',
+              lastSeenAt: nowIso,
+            });
+          }
+          return setDoc(userRef, {
+            email: nextUser.email || '',
+            displayName: nextUser.displayName || nextUser.email || 'User',
+            role: userIsAdmin ? 'admin' : 'user',
+            status: 'active',
+            plan: 'free',
+            createdAt: nowIso,
+            lastSeenAt: nowIso,
+          });
+        })
+        .catch(() => {});
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'appSettings', 'global'),
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data() as { announcement?: string };
+              setGlobalAnnouncement(data.announcement || '');
+            } else {
+              setGlobalAnnouncement('');
+            }
+          },
+          () => {}
+        )
+      );
 
       // Load server integration status
       getAuthHeaders()
@@ -340,16 +385,123 @@ export const App: React.FC = () => {
     if (!activeUser) return;
     setSeeding(true);
     try {
-      const headers = await getAuthHeaders();
-      const resp = await fetch(`${getApiBaseUrl()}/api/seed`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ force: false }),
-      });
-      if (!resp.ok) {
-        const data = await resp.json().catch(() => ({}));
-        throw new Error(data.error || 'Failed to initialize workspace');
+      let seededViaServer = false;
+      try {
+        const headers = await getAuthHeaders();
+        const resp = await fetch(`${getApiBaseUrl()}/api/seed`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ force: false }),
+        });
+        if (resp.ok) seededViaServer = true;
+      } catch {
+        // Fallback to direct Firestore client seeding below
       }
+
+      if (!seededViaServer) {
+        const now = new Date().toISOString();
+        const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        const uid = activeUser.uid;
+
+        const biz1 = await addDoc(collection(db, 'businesses'), {
+          ownerId: uid,
+          name: 'YK Tech Studio',
+          industry: lang === 'ar' ? 'التقنية والبرمجيات' : 'Technology & SaaS',
+          brandColor: '#D94E2A',
+          timezone: 'Africa/Cairo',
+          website: 'https://social.novelallin.com',
+          description:
+            lang === 'ar'
+              ? 'البراند الرئيسي لإدارة الحملات الرقمية والمنتجات التقنية.'
+              : 'Primary digital brand for product launches and social campaigns.',
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        const biz2 = await addDoc(collection(db, 'businesses'), {
+          ownerId: uid,
+          name: lang === 'ar' ? 'نوار كافيه ومخبز' : 'Nawar Coffee & Roastery',
+          industry: lang === 'ar' ? 'مطاعم وكافيهات' : 'Food & Beverage',
+          brandColor: '#0F766E',
+          timezone: 'Africa/Cairo',
+          website: 'https://novelallin.com',
+          description:
+            lang === 'ar'
+              ? 'براند متخصص في القهوة المختصة والعروض اليومية.'
+              : 'Specialty coffee brand with daily stories and reels.',
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        const starterChannels: Array<{
+          businessId: string;
+          platform: PlatformId;
+          handle: string;
+          displayName: string;
+          followersCount: number;
+          engagementRate: number;
+          monthlyReach: number;
+        }> = [
+          { businessId: biz1.id, platform: 'facebook', handle: '@yktechstudio', displayName: 'YK Tech Studio Page', followersCount: 42500, engagementRate: 4.8, monthlyReach: 165000 },
+          { businessId: biz1.id, platform: 'instagram', handle: '@yk.tech', displayName: 'YK Tech Official', followersCount: 68200, engagementRate: 6.1, monthlyReach: 290000 },
+          { businessId: biz1.id, platform: 'tiktok', handle: '@yktech', displayName: 'YK Tech Reels', followersCount: 94000, engagementRate: 8.4, monthlyReach: 510000 },
+          { businessId: biz1.id, platform: 'x', handle: '@yk_tech', displayName: 'YK Tech Updates', followersCount: 18400, engagementRate: 3.2, monthlyReach: 72000 },
+          { businessId: biz1.id, platform: 'linkedin', handle: 'yk-tech-studio', displayName: 'YK Tech Studio', followersCount: 12900, engagementRate: 5.0, monthlyReach: 54000 },
+          { businessId: biz1.id, platform: 'youtube', handle: '@yktechchannel', displayName: 'YK Tech TV', followersCount: 31000, engagementRate: 6.7, monthlyReach: 188000 },
+          { businessId: biz2.id, platform: 'instagram', handle: '@nawar.coffee', displayName: 'Nawar Coffee', followersCount: 28600, engagementRate: 7.3, monthlyReach: 145000 },
+          { businessId: biz2.id, platform: 'facebook', handle: '@nawarcoffee', displayName: 'Nawar Roastery', followersCount: 19200, engagementRate: 4.5, monthlyReach: 88000 },
+        ];
+
+        for (const ch of starterChannels) {
+          await addDoc(collection(db, 'socialAccounts'), {
+            ownerId: uid,
+            ...ch,
+            status: 'connected',
+            autoPublish: true,
+            oauthConnected: false,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+
+        await addDoc(collection(db, 'posts'), {
+          ownerId: uid,
+          businessId: biz1.id,
+          title: lang === 'ar' ? 'إطلاق الحملة الجديدة على كل المنصات' : 'Multi-Platform Product Launch',
+          content:
+            lang === 'ar'
+              ? 'جاهزون لإطلاق النسخة الجديدة من خدماتنا! شاركونا رأيكم في التعليقات.'
+              : 'Excited to unveil our new release across all social channels! Tell us what you think.',
+          platforms: ['facebook', 'instagram', 'tiktok'],
+          status: 'scheduled',
+          scheduledAt: tomorrow,
+          mediaType: 'none',
+          hashtags: ['#YKsocial', '#Marketing', '#Launch'],
+          campaign: 'Q4 Launch',
+          metrics: { impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 },
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        await addDoc(collection(db, 'inboxItems'), {
+          ownerId: uid,
+          businessId: biz1.id,
+          platform: 'instagram',
+          type: 'comment',
+          senderName: lang === 'ar' ? 'سارة أحمد' : 'Sara Ahmed',
+          senderHandle: '@sara.a',
+          message:
+            lang === 'ar'
+              ? 'هل الباقات متاحة للشركات الصغيرة؟ وممكن تفاصيل الاشتراك؟'
+              : 'Are plans available for small businesses? Could you share pricing details?',
+          sentiment: 'positive',
+          status: 'unread',
+          createdAt: now,
+        });
+
+        setSelectedBusinessId(biz1.id);
+      }
+
       triggerHaptic(false);
       pushToast(lang === 'ar' ? 'تمت تهيئة 2 بيزنس بجميع القنوات بنجاح!' : 'Starter businesses synced!');
     } catch (err) {
@@ -371,17 +523,21 @@ export const App: React.FC = () => {
     if (!activeUser) return;
     const now = new Date().toISOString();
     try {
+      let cleanWebsite = (payload.website || '').trim().slice(0, 250);
+      if (cleanWebsite && !/^https?:\/\//i.test(cleanWebsite)) {
+        cleanWebsite = `https://${cleanWebsite}`;
+      }
       const docData: Record<string, unknown> = {
         ownerId: activeUser.uid,
-        name: payload.name,
-        industry: payload.industry,
+        name: payload.name.trim().slice(0, 100),
+        industry: payload.industry.trim().slice(0, 60),
         brandColor: payload.brandColor,
-        timezone: payload.timezone,
+        timezone: payload.timezone.trim().slice(0, 60) || 'Africa/Cairo',
         createdAt: now,
         updatedAt: now,
       };
-      if (payload.website) docData.website = payload.website;
-      if (payload.description) docData.description = payload.description;
+      if (cleanWebsite) docData.website = cleanWebsite;
+      if (payload.description?.trim()) docData.description = payload.description.trim().slice(0, 400);
       const created = await addDoc(collection(db, 'businesses'), docData);
       setSelectedBusinessId(created.id);
       triggerHaptic(false);
@@ -391,7 +547,13 @@ export const App: React.FC = () => {
           : `Created & switched to "${payload.name}"`
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'businesses');
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(
+        lang === 'ar'
+          ? `تعذر حفظ البيزنس: ${msg}`
+          : `Could not create business: ${msg}`
+      );
+      throw err;
     }
   };
 
@@ -901,6 +1063,7 @@ export const App: React.FC = () => {
 
   const unreadCount = inbox.filter((i) => i.status === 'unread').length;
   const pendingApprovalCount = posts.filter((p) => p.status === 'pending_approval').length;
+  const isAdmin = Boolean(user?.email && user.email.toLowerCase() === 'muhammednnnawar@gmail.com');
   const isWorkspaceEmpty = Boolean(
     user && liveBusinesses.length === 0 && liveAccounts.length === 0 && livePosts.length === 0
   );
@@ -920,6 +1083,15 @@ export const App: React.FC = () => {
       icon: <Users2 size={18} />,
       badge: pendingApprovalCount || undefined,
     },
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin' as NavSection,
+            label: lang === 'ar' ? 'لوحة الإدارة (Admin)' : 'Super Admin',
+            icon: <Shield size={18} />,
+          },
+        ]
+      : []),
   ];
 
   const navigate = (next: NavSection) => {
@@ -1180,6 +1352,12 @@ export const App: React.FC = () => {
         </header>
 
         <main className="page-container">
+          {globalAnnouncement ? (
+            <div role="status" className="banner banner-accent" style={{ padding: '10px 14px' }}>
+              <span style={{ fontSize: 13.5, fontWeight: 600 }}>{globalAnnouncement}</span>
+            </div>
+          ) : null}
+
           {needsExternalSignIn || (!user && isEmbeddedPreview()) ? (
             <div role="alert" className="banner banner-warning">
               <span style={{ fontSize: 13.5 }}>{t.banners.signInPopupBlocked}</span>
@@ -1376,6 +1554,15 @@ export const App: React.FC = () => {
               onDeleteMember={handleDeleteMember}
               onApprovePost={handleApprovePost}
               onRejectPost={handleRejectPost}
+            />
+          )}
+
+          {section === 'admin' && isAdmin && (
+            <AdminView
+              lang={lang}
+              integrations={integrations}
+              onRunScheduler={handleRunScheduler}
+              onToast={pushToast}
             />
           )}
         </main>

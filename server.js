@@ -187,6 +187,31 @@ async function requireAuth(req, res, next) {
   }
 }
 
+// Reverse proxy Firebase Auth handler so social.novelallin.com can serve /__/auth/*
+app.all('/__/auth/*', async (req, res) => {
+  try {
+    const upstream = `https://${firebaseConfig.projectId}.firebaseapp.com${req.originalUrl}`;
+    const headers = { ...req.headers, host: `${firebaseConfig.projectId}.firebaseapp.com` };
+    delete headers['content-length'];
+    const resp = await fetch(upstream, {
+      method: req.method,
+      headers,
+      redirect: 'manual',
+    });
+    res.status(resp.status);
+    resp.headers.forEach((val, key) => {
+      if (!['content-encoding', 'transfer-encoding', 'connection'].includes(key.toLowerCase())) {
+        res.setHeader(key, val);
+      }
+    });
+    const buf = Buffer.from(await resp.arrayBuffer());
+    res.send(buf);
+  } catch (err) {
+    console.error('Auth proxy error:', err instanceof Error ? err.message : err);
+    res.status(502).send('Auth proxy error');
+  }
+});
+
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,

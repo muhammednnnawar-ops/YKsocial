@@ -81,6 +81,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.email == 'muhammednnnawar@gmail.com';
+    }
+
     function isDocOwner() {
       return isAuthenticated() && resource != null && resource.data.ownerId == request.auth.uid;
     }
@@ -360,17 +364,17 @@ service cloud.firestore {
     }
 
     match /businesses/{businessId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocOwner() || isAdmin();
       allow create: if isCreatingOwnDoc()
         && isValidBusiness(request.resource.data);
       allow update: if isDocOwner()
         && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
         && isValidBusiness(request.resource.data);
-      allow delete: if isDocOwner();
+      allow delete: if isDocOwner() || isAdmin();
     }
 
     match /socialAccounts/{accountId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocOwner() || isAdmin();
       allow create: if isCreatingOwnDoc()
         && ownsOptionalBusiness(request.resource.data)
         && isValidSocialAccount(request.resource.data)
@@ -378,11 +382,11 @@ service cloud.firestore {
       allow update: if isDocOwner()
         && areImmutableFieldsUnchanged(['ownerId', 'businessId', 'platform', 'oauthConnected', 'createdAt'])
         && isValidSocialAccount(request.resource.data);
-      allow delete: if isDocOwner();
+      allow delete: if isDocOwner() || isAdmin();
     }
 
     match /posts/{postId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocOwner() || isAdmin();
       allow create: if isCreatingOwnDoc()
         && ownsOptionalBusiness(request.resource.data)
         && isValidSocialPost(request.resource.data)
@@ -394,11 +398,11 @@ service cloud.firestore {
         && areImmutableFieldsUnchanged(['ownerId', 'businessId', 'createdAt', 'metrics', 'publishedAt'])
         && isValidSocialPost(request.resource.data)
         && request.resource.data.status in ['draft', 'pending_approval', 'scheduled'];
-      allow delete: if isDocOwner();
+      allow delete: if isDocOwner() || isAdmin();
     }
 
     match /inboxItems/{itemId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocOwner() || isAdmin();
       allow create: if isCreatingOwnDoc()
         && ownsOptionalBusiness(request.resource.data)
         && isValidInboxItem(request.resource.data);
@@ -408,33 +412,54 @@ service cloud.firestore {
           'senderHandle', 'message', 'createdAt'
         ])
         && isValidInboxItem(request.resource.data);
-      allow delete: if isDocOwner();
+      allow delete: if isDocOwner() || isAdmin();
     }
 
     match /mediaAssets/{assetId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocOwner() || isAdmin();
       allow create: if isCreatingOwnDoc()
         && ownsOptionalBusiness(request.resource.data)
         && isValidMediaAsset(request.resource.data);
       allow update: if isDocOwner()
         && areImmutableFieldsUnchanged(['ownerId', 'businessId', 'createdAt'])
         && isValidMediaAsset(request.resource.data);
-      allow delete: if isDocOwner();
+      allow delete: if isDocOwner() || isAdmin();
     }
 
     match /teamMembers/{memberId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocOwner() || isAdmin();
       allow create: if isCreatingOwnDoc()
         && ownsOptionalBusiness(request.resource.data)
         && isValidTeamMember(request.resource.data);
       allow update: if isDocOwner()
         && areImmutableFieldsUnchanged(['ownerId', 'businessId', 'createdAt'])
         && isValidTeamMember(request.resource.data);
-      allow delete: if isDocOwner();
+      allow delete: if isDocOwner() || isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if (isAuthenticated() && request.auth.uid == userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAuthenticated()
+        && request.auth.uid == userId
+        && request.resource.data.email is string
+        && request.resource.data.role == (isAdmin() ? 'admin' : 'user')
+        && request.resource.data.status == 'active'
+        && request.resource.data.plan == 'free';
+      allow update: if isAdmin()
+        || (isAuthenticated()
+          && request.auth.uid == userId
+          && areImmutableFieldsUnchanged(['role', 'status', 'plan', 'createdAt']));
+      allow delete: if isAdmin();
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if isAuthenticated();
+      allow list, create, update, delete: if isAdmin();
     }
 
     match /activityLogs/{logId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocOwner() || isAdmin();
       allow create, update, delete: if false;
     }
 

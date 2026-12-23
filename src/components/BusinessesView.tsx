@@ -49,12 +49,16 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
     if (!name.trim() || !industry.trim()) return;
     setSaving(true);
     try {
+      let cleanWebsite = website.trim().slice(0, 250);
+      if (cleanWebsite && !/^https?:\/\//i.test(cleanWebsite)) {
+        cleanWebsite = `https://${cleanWebsite}`;
+      }
       await onCreateBusiness({
         name: name.trim().slice(0, 100),
         industry: industry.trim().slice(0, 60),
         brandColor,
         timezone: timezone.trim().slice(0, 60) || 'Africa/Cairo',
-        website: website.trim().slice(0, 250) || undefined,
+        website: cleanWebsite || undefined,
         description: description.trim().slice(0, 400) || undefined,
       });
       setName('');
@@ -62,6 +66,8 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
       setWebsite('');
       setDescription('');
       setShowAdd(false);
+    } catch {
+      // Toast already shown by parent handler
     } finally {
       setSaving(false);
     }
