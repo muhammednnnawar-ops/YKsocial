@@ -1,96 +1,265 @@
 import crypto from 'node:crypto';
-import express from 'express';
-import admin from 'firebase-admin';
-import { getFirestore } from 'firebase-admin/firestore';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import express from 'express';
+import mysql from 'mysql2/promise';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Load .env file if present (for HostArmada / self-hosted servers) without overriding platform env vars
-const envFilePath = path.join(__dirname, '.env');
-if (fs.existsSync(envFilePath)) {
-  for (const rawLine of fs.readFileSync(envFilePath, 'utf8').split(/\r?\n/)) {
+// Load local .env file on HostArmada / VPS without overriding existing env vars
+function loadDotEnv() {
+  const envPath = path.join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) return;
+  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
     let val = line.slice(eq + 1).trim();
-    if (
-      (val.startsWith('"') && val.endsWith('"')) ||
-      (val.startsWith("'") && val.endsWith("'"))
-    ) {
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
     }
-    if (!(key in process.env)) {
+    if (process.env[key] === undefined) {
       process.env[key] = val;
     }
   }
 }
-
-const configPath = path.join(__dirname, 'firebase-applet-config.json');
-const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-
-// Support both ADC (Cloud Run) and self-hosted VPS service account JSON path
-const adminOptions = { projectId: firebaseConfig.projectId };
-if (
-  process.env.FIREBASE_SERVICE_ACCOUNT_PATH &&
-  fs.existsSync(process.env.FIREBASE_SERVICE_ACCOUNT_PATH)
-) {
-  const sa = JSON.parse(fs.readFileSync(process.env.FIREBASE_SERVICE_ACCOUNT_PATH, 'utf8'));
-  adminOptions.credential = admin.credential.cert(sa);
-}
-
-const adminApp = admin.apps.length
-  ? admin.app()
-  : admin.initializeApp(adminOptions);
-
-const adminDb = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
-const adminAuth = admin.auth(adminApp);
+loadDotEnv();
 
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-const app = express();
-app.use(express.json({ limit: '8mb' }));
+// MySQL Connection Pool (HostArmada cPanel MySQL)
+const pool = mysql.createPool({
+  host: process.env.DB_HOST || '127.0.0.1',
+  port: Number(process.env.DB_PORT || 3306),
+  database: process.env.DB_NAME || 'novelall_social',
+  user: process.env.DB_USER || 'novelall_soc',
+  password: process.env.DB_PASSWORD || '',
+  waitForConnections: true,
+  connectionLimit: 10,
+  charset: 'utf8mb4',
+});
 
-// CORS for Web, Capacitor Android, and Custom VPS domains
-const EXTRA_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
+let dbReady = false;
+let dbError = '';
+
+async function initDatabase() {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id VARCHAR(64) PRIMARY KEY,
+        email VARCHAR(190) NOT NULL UNIQUE,
+        password_hash VARCHAR(255) NOT NULL,
+        display_name VARCHAR(120) NOT NULL,
+        role VARCHAR(20) NOT NULL DEFAULT 'user',
+        status VARCHAR(20) NOT NULL DEFAULT 'active',
+        plan VARCHAR(20) NOT NULL DEFAULT 'free',
+        created_at VARCHAR(40) NOT NULL,
+        last_seen_at VARCHAR(40) NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS businesses (
+        id VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        name VARCHAR(120) NOT NULL,
+        industry VARCHAR(80) NOT NULL,
+        brand_color VARCHAR(16) NOT NULL DEFAULT '#D94E2A',
+        timezone VARCHAR(64) NOT NULL DEFAULT 'Africa/Cairo',
+        website VARCHAR(255) DEFAULT '',
+        description TEXT,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_biz_owner (owner_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS social_accounts (
+        id VARCHAR(128) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) DEFAULT '',
+        platform VARCHAR(32) NOT NULL,
+        handle VARCHAR(100) NOT NULL,
+        display_name VARCHAR(120) NOT NULL,
+        status VARCHAR(32) NOT NULL DEFAULT 'connected',
+        followers_count INT NOT NULL DEFAULT 0,
+        engagement_rate DOUBLE NOT NULL DEFAULT 0,
+        monthly_reach INT NOT NULL DEFAULT 0,
+        auto_publish TINYINT(1) NOT NULL DEFAULT 1,
+        webhook_url VARCHAR(320) DEFAULT '',
+        oauth_connected TINYINT(1) NOT NULL DEFAULT 0,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_acc_owner (owner_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS posts (
+        id VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) DEFAULT '',
+        title VARCHAR(180) NOT NULL,
+        content TEXT NOT NULL,
+        platforms_json TEXT NOT NULL,
+        status VARCHAR(32) NOT NULL DEFAULT 'draft',
+        scheduled_at VARCHAR(40) DEFAULT NULL,
+        published_at VARCHAR(40) DEFAULT NULL,
+        media_url VARCHAR(500) DEFAULT '',
+        media_type VARCHAR(24) NOT NULL DEFAULT 'none',
+        hashtags_json TEXT NOT NULL,
+        campaign VARCHAR(120) DEFAULT '',
+        first_comment TEXT,
+        approval_note TEXT,
+        metrics_json TEXT NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_post_owner (owner_id),
+        INDEX idx_post_status (status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS inbox_items (
+        id VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) DEFAULT '',
+        platform VARCHAR(32) NOT NULL,
+        type VARCHAR(24) NOT NULL DEFAULT 'comment',
+        sender_name VARCHAR(120) NOT NULL,
+        sender_handle VARCHAR(100) NOT NULL,
+        message TEXT NOT NULL,
+        sentiment VARCHAR(24) NOT NULL DEFAULT 'neutral',
+        status VARCHAR(24) NOT NULL DEFAULT 'unread',
+        reply_text TEXT,
+        replied_at VARCHAR(40) DEFAULT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        INDEX idx_inbox_owner (owner_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS media_assets (
+        id VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) DEFAULT '',
+        title VARCHAR(140) NOT NULL,
+        url VARCHAR(500) NOT NULL,
+        type VARCHAR(24) NOT NULL DEFAULT 'image',
+        folder VARCHAR(80) NOT NULL DEFAULT 'General',
+        aspect_ratio VARCHAR(24) NOT NULL DEFAULT '16:9',
+        tags_json TEXT NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        INDEX idx_media_owner (owner_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS team_members (
+        id VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) DEFAULT '',
+        name VARCHAR(120) NOT NULL,
+        email VARCHAR(190) NOT NULL,
+        role VARCHAR(24) NOT NULL DEFAULT 'editor',
+        status VARCHAR(24) NOT NULL DEFAULT 'invited',
+        assigned_platforms_json TEXT NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        INDEX idx_team_owner (owner_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS activity_logs (
+        id VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) DEFAULT '',
+        action VARCHAR(64) NOT NULL,
+        summary VARCHAR(300) NOT NULL,
+        platforms_json TEXT NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        INDEX idx_log_owner (owner_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS oauth_tokens (
+        id VARCHAR(160) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) NOT NULL,
+        platform VARCHAR(32) NOT NULL,
+        encrypted_payload MEDIUMTEXT NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_oauth_owner (owner_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS app_settings (
+        id VARCHAR(32) PRIMARY KEY,
+        app_name VARCHAR(80) NOT NULL DEFAULT 'Novel Social',
+        announcement VARCHAR(400) NOT NULL DEFAULT '',
+        registration_open TINYINT(1) NOT NULL DEFAULT 1,
+        maintenance_mode TINYINT(1) NOT NULL DEFAULT 0,
+        updated_at VARCHAR(40) NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    const now = new Date().toISOString();
+    await pool.query(
+      `INSERT IGNORE INTO app_settings (id, app_name, announcement, registration_open, maintenance_mode, updated_at)
+       VALUES ('global', 'Novel Social', '', 1, 0, ?)`,
+      [now]
+    );
+
+    dbReady = true;
+    dbError = '';
+    console.log('Novel Social MySQL database initialized.');
+  } catch (err) {
+    dbReady = false;
+    dbError = err instanceof Error ? err.message : String(err);
+    console.error('MySQL init error:', dbError);
+  }
+}
+
+initDatabase();
+
+// Express App & CORS
+const app = express();
+app.use(express.json({ limit: '12mb' }));
+
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
-
-const ALLOWED_ORIGINS = new Set([
-  'http://localhost',
-  'https://localhost',
-  'capacitor://localhost',
-  'http://localhost:5173',
-  'http://localhost:8080',
-  ...EXTRA_ORIGINS,
-]);
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (
     origin &&
-    (ALLOWED_ORIGINS.has(origin) ||
-      origin.endsWith('.run.app') ||
-      origin.endsWith('.cloud.run'))
+    (origin.startsWith('http://localhost') ||
+      origin.startsWith('https://localhost') ||
+      origin.startsWith('capacitor://') ||
+      origin === 'https://social.novelallin.com' ||
+      ALLOWED_ORIGINS.includes(origin))
   ) {
     res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Cron-Secret');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Cron-Secret');
   }
-  if (req.method === 'OPTIONS') {
-    return res.sendStatus(204);
-  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
 
-app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
-
+// Helpers
+const VALID_PLATFORMS = ['facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'youtube'];
 const PLATFORM_LIMITS = {
   facebook: 63206,
   instagram: 2200,
@@ -99,8 +268,6 @@ const PLATFORM_LIMITS = {
   linkedin: 3000,
   youtube: 5000,
 };
-
-const VALID_PLATFORMS = Object.keys(PLATFORM_LIMITS);
 
 const OAUTH_PROVIDERS = {
   facebook: {
@@ -115,14 +282,14 @@ const OAUTH_PROVIDERS = {
     envClientSecret: 'META_APP_SECRET',
     authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
     tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
-    scope: 'instagram_basic,instagram_content_publish,instagram_manage_comments,instagram_manage_messages,pages_show_list',
+    scope: 'instagram_basic,instagram_content_publish,instagram_manage_comments,pages_show_list',
   },
   tiktok: {
     envClientId: 'TIKTOK_CLIENT_KEY',
     envClientSecret: 'TIKTOK_CLIENT_SECRET',
     authUrl: 'https://www.tiktok.com/v2/auth/authorize/',
     tokenUrl: 'https://open.tiktokapis.com/v2/oauth/token/',
-    scope: 'user.info.basic,video.publish,video.list',
+    scope: 'user.info.basic,video.publish,video.upload',
   },
   x: {
     envClientId: 'X_CLIENT_ID',
@@ -136,7 +303,7 @@ const OAUTH_PROVIDERS = {
     envClientSecret: 'LINKEDIN_CLIENT_SECRET',
     authUrl: 'https://www.linkedin.com/oauth/v2/authorization',
     tokenUrl: 'https://www.linkedin.com/oauth/v2/accessToken',
-    scope: 'openid profile w_member_social r_organization_social w_organization_social',
+    scope: 'openid profile email w_member_social',
   },
   youtube: {
     envClientId: 'YOUTUBE_CLIENT_ID',
@@ -147,9 +314,20 @@ const OAUTH_PROVIDERS = {
   },
 };
 
-// AES-256-GCM encryption helper for OAuth credentials
+function newId(prefix = '') {
+  return `${prefix}${crypto.randomBytes(10).toString('hex')}`;
+}
+
+function safeJsonParse(str, fallback) {
+  try {
+    return str ? JSON.parse(str) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function getEncryptionKey() {
-  const seed = process.env.TOKEN_ENCRYPTION_KEY || `yksocial-dev-${firebaseConfig.projectId}`;
+  const seed = process.env.TOKEN_ENCRYPTION_KEY || process.env.JWT_SECRET || 'novel-social-dev-key';
   return crypto.createHash('sha256').update(seed).digest();
 }
 
@@ -171,11 +349,72 @@ function decryptJson(b64) {
   return JSON.parse(Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8'));
 }
 
+// Password hashing (Node built-in scrypt)
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password, stored) {
+  const [salt, hash] = String(stored || '').split(':');
+  if (!salt || !hash) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(hash, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+// Lightweight HMAC-SHA256 JWT
+function getJwtSecret() {
+  return process.env.JWT_SECRET || process.env.TOKEN_ENCRYPTION_KEY || 'novel-social-jwt-secret';
+}
+
+function signJwt(payload, expiresInSec = 60 * 60 * 24 * 30) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const exp = Math.floor(Date.now() / 1000) + expiresInSec;
+  const body = Buffer.from(JSON.stringify({ ...payload, exp })).toString('base64url');
+  const sig = crypto.createHmac('sha256', getJwtSecret()).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
+
+function verifyJwt(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  const expected = crypto.createHmac('sha256', getJwtSecret()).update(`${header}.${body}`).digest('base64url');
+  if (sig.length !== expected.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
+  return payload;
+}
+
 function getAppBaseUrl(req) {
   if (process.env.APP_BASE_URL) return process.env.APP_BASE_URL.replace(/\/$/, '');
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:8080';
+  const host = req.headers['x-forwarded-host'] || req.headers.host || 'social.novelallin.com';
   return `${proto}://${host}`;
+}
+
+function getAdminEmails() {
+  return (process.env.ADMIN_EMAILS || 'muhammednnnawar@gmail.com,nawwar@novelallin.com')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function serializeUser(row) {
+  return {
+    uid: row.id,
+    email: row.email,
+    displayName: row.display_name,
+    role: row.role,
+    status: row.status,
+    plan: row.plan,
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at,
+  };
 }
 
 async function requireAuth(req, res, next) {
@@ -183,69 +422,562 @@ async function requireAuth(req, res, next) {
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Authentication required' });
   }
-  const idToken = authHeader.slice(7).trim();
-  if (!idToken) {
-    return res.status(401).json({ error: 'Invalid authorization token' });
+  const token = authHeader.slice(7).trim();
+  const decoded = verifyJwt(token);
+  if (!decoded?.uid) {
+    return res.status(401).json({ error: 'Invalid or expired session token' });
   }
   try {
-    const decoded = await adminAuth.verifyIdToken(idToken);
-    req.user = decoded;
+    const [rows] = await pool.query('SELECT * FROM users WHERE id = ? LIMIT 1', [decoded.uid]);
+    if (!rows.length) return res.status(401).json({ error: 'Account not found' });
+    const user = rows[0];
+    if (user.status === 'suspended') {
+      return res.status(403).json({ error: 'Account is suspended' });
+    }
+    req.user = serializeUser(user);
     next();
   } catch (err) {
-    console.error('Token verification failed:', err instanceof Error ? err.message : err);
-    return res.status(401).json({ error: 'Invalid or expired session token' });
+    console.error('Auth lookup error:', err);
+    return res.status(500).json({ error: 'Database unavailable' });
   }
 }
 
-// Reverse proxy Firebase Auth handler so social.novelallin.com can serve /__/auth/*
-app.all('/__/auth/*', async (req, res) => {
-  try {
-    const upstream = `https://${firebaseConfig.projectId}.firebaseapp.com${req.originalUrl}`;
-    const headers = { ...req.headers, host: `${firebaseConfig.projectId}.firebaseapp.com` };
-    delete headers['content-length'];
-    const resp = await fetch(upstream, {
-      method: req.method,
-      headers,
-      redirect: 'manual',
-    });
-    res.status(resp.status);
-    resp.headers.forEach((val, key) => {
-      if (!['content-encoding', 'transfer-encoding', 'connection'].includes(key.toLowerCase())) {
-        res.setHeader(key, val);
-      }
-    });
-    const buf = Buffer.from(await resp.arrayBuffer());
-    res.send(buf);
-  } catch (err) {
-    console.error('Auth proxy error:', err instanceof Error ? err.message : err);
-    res.status(502).send('Auth proxy error');
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required' });
   }
-});
+  next();
+}
 
-app.get('/api/health', (_req, res) => {
+// Health Check
+app.get('/api/health', async (_req, res) => {
+  if (!dbReady) await initDatabase();
   res.json({
     ok: true,
     service: 'novel-social',
+    database: dbReady ? 'mysql' : 'error',
+    dbError: dbReady ? undefined : dbError,
     geminiEnabled: Boolean(process.env.GEMINI_API_KEY),
     schedulerActive: process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false',
     timestamp: new Date().toISOString(),
   });
 });
 
-// Integration & OAuth configuration status
-app.get('/api/integrations/status', requireAuth, async (req, res) => {
+// ================= AUTH ROUTES =================
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    if (!dbReady) await initDatabase();
+    const { displayName = '', email = '', password = '' } = req.body || {};
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanName = String(displayName).trim().slice(0, 120);
+    const cleanPass = String(password);
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Invalid email address', code: 'auth/invalid-email' });
+    }
+    if (cleanPass.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters', code: 'auth/weak-password' });
+    }
+
+    const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
+    const regOpen = !settingsRows.length || Boolean(settingsRows[0].registration_open);
+    const adminEmails = getAdminEmails();
+    const [[countRow]] = await pool.query('SELECT COUNT(*) AS cnt FROM users');
+    const isFirstUser = Number(countRow?.cnt || 0) === 0;
+    const isAdminUser = isFirstUser || adminEmails.includes(cleanEmail);
+
+    if (!regOpen && !isAdminUser) {
+      return res.status(403).json({ error: 'Registration is currently closed by administrator.' });
+    }
+
+    const [existing] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [cleanEmail]);
+    if (existing.length) {
+      return res.status(409).json({ error: 'Email already registered', code: 'auth/email-already-in-use' });
+    }
+
+    const uid = newId('usr_');
+    const now = new Date().toISOString();
+    const role = isAdminUser ? 'admin' : 'user';
+    const passHash = hashPassword(cleanPass);
+
+    await pool.query(
+      `INSERT INTO users (id, email, password_hash, display_name, role, status, plan, created_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, 'active', 'free', ?, ?)`,
+      [uid, cleanEmail, passHash, cleanName || cleanEmail.split('@')[0], role, now, now]
+    );
+
+    const user = {
+      uid,
+      email: cleanEmail,
+      displayName: cleanName || cleanEmail.split('@')[0],
+      role,
+      status: 'active',
+      plan: 'free',
+      createdAt: now,
+      lastSeenAt: now,
+    };
+    const token = signJwt({ uid, email: cleanEmail, role });
+    res.status(201).json({ token, user });
+  } catch (err) {
+    console.error('Register error:', err);
+    res.status(500).json({ error: 'Registration failed' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    if (!dbReady) await initDatabase();
+    const { email = '', password = '' } = req.body || {};
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanPass = String(password);
+
+    const [rows] = await pool.query('SELECT * FROM users WHERE email = ? LIMIT 1', [cleanEmail]);
+    if (!rows.length || !verifyPassword(cleanPass, rows[0].password_hash)) {
+      return res.status(401).json({ error: 'Incorrect email or password', code: 'auth/invalid-credential' });
+    }
+    const row = rows[0];
+    if (row.status === 'suspended') {
+      return res.status(403).json({ error: 'Account is suspended' });
+    }
+
+    const now = new Date().toISOString();
+    await pool.query('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, row.id]);
+    row.last_seen_at = now;
+
+    const user = serializeUser(row);
+    const token = signJwt({ uid: user.uid, email: user.email, role: user.role });
+    res.json({ token, user });
+  } catch (err) {
+    console.error('Login error:', err);
+    res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+app.get('/api/auth/me', requireAuth, async (req, res) => {
+  const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
+  const s = settingsRows[0];
+  res.json({
+    user: req.user,
+    appSettings: s
+      ? {
+          appName: s.app_name,
+          announcement: s.announcement,
+          registrationOpen: Boolean(s.registration_open),
+          maintenanceMode: Boolean(s.maintenance_mode),
+          updatedAt: s.updated_at,
+        }
+      : { appName: 'Novel Social', announcement: '', registrationOpen: true, maintenanceMode: false },
+  });
+});
+
+// ================= WORKSPACE SNAPSHOT =================
+app.get('/api/workspace', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const [bizRows] = await pool.query('SELECT * FROM businesses WHERE owner_id = ? ORDER BY created_at ASC', [uid]);
+    const [accRows] = await pool.query('SELECT * FROM social_accounts WHERE owner_id = ? ORDER BY created_at ASC', [uid]);
+    const [postRows] = await pool.query('SELECT * FROM posts WHERE owner_id = ? ORDER BY created_at DESC', [uid]);
+    const [inboxRows] = await pool.query('SELECT * FROM inbox_items WHERE owner_id = ? ORDER BY created_at DESC', [uid]);
+    const [mediaRows] = await pool.query('SELECT * FROM media_assets WHERE owner_id = ? ORDER BY created_at DESC', [uid]);
+    const [teamRows] = await pool.query('SELECT * FROM team_members WHERE owner_id = ? ORDER BY created_at DESC', [uid]);
+    const [logRows] = await pool.query('SELECT * FROM activity_logs WHERE owner_id = ? ORDER BY created_at DESC LIMIT 40', [uid]);
+    const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
+
+    res.json({
+      businesses: bizRows.map((r) => ({
+        id: r.id,
+        ownerId: r.owner_id,
+        name: r.name,
+        industry: r.industry,
+        brandColor: r.brand_color,
+        timezone: r.timezone,
+        website: r.website || undefined,
+        description: r.description || undefined,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      })),
+      accounts: accRows.map((r) => ({
+        id: r.id,
+        ownerId: r.owner_id,
+        businessId: r.business_id || undefined,
+        platform: r.platform,
+        handle: r.handle,
+        displayName: r.display_name,
+        status: r.status,
+        followersCount: r.followers_count,
+        engagementRate: r.engagement_rate,
+        monthlyReach: r.monthly_reach,
+        autoPublish: Boolean(r.auto_publish),
+        webhookUrl: r.webhook_url || undefined,
+        oauthConnected: Boolean(r.oauth_connected),
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      })),
+      posts: postRows.map((r) => ({
+        id: r.id,
+        ownerId: r.owner_id,
+        businessId: r.business_id || undefined,
+        title: r.title,
+        content: r.content,
+        platforms: safeJsonParse(r.platforms_json, []),
+        status: r.status,
+        scheduledAt: r.scheduled_at || undefined,
+        publishedAt: r.published_at || undefined,
+        mediaUrl: r.media_url || undefined,
+        mediaType: r.media_type,
+        hashtags: safeJsonParse(r.hashtags_json, []),
+        campaign: r.campaign || undefined,
+        firstComment: r.first_comment || undefined,
+        approvalNote: r.approval_note || undefined,
+        metrics: safeJsonParse(r.metrics_json, { impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }),
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      })),
+      inbox: inboxRows.map((r) => ({
+        id: r.id,
+        ownerId: r.owner_id,
+        businessId: r.business_id || undefined,
+        platform: r.platform,
+        type: r.type,
+        senderName: r.sender_name,
+        senderHandle: r.sender_handle,
+        message: r.message,
+        sentiment: r.sentiment,
+        status: r.status,
+        replyText: r.reply_text || undefined,
+        repliedAt: r.replied_at || undefined,
+        createdAt: r.created_at,
+      })),
+      media: mediaRows.map((r) => ({
+        id: r.id,
+        ownerId: r.owner_id,
+        businessId: r.business_id || undefined,
+        title: r.title,
+        url: r.url,
+        type: r.type,
+        folder: r.folder,
+        aspectRatio: r.aspect_ratio,
+        tags: safeJsonParse(r.tags_json, []),
+        createdAt: r.created_at,
+      })),
+      team: teamRows.map((r) => ({
+        id: r.id,
+        ownerId: r.owner_id,
+        businessId: r.business_id || undefined,
+        name: r.name,
+        email: r.email,
+        role: r.role,
+        status: r.status,
+        assignedPlatforms: safeJsonParse(r.assigned_platforms_json, []),
+        createdAt: r.created_at,
+      })),
+      logs: logRows.map((r) => ({
+        id: r.id,
+        ownerId: r.owner_id,
+        businessId: r.business_id || undefined,
+        action: r.action,
+        summary: r.summary,
+        platforms: safeJsonParse(r.platforms_json, []),
+        createdAt: r.created_at,
+      })),
+      appSettings: settingsRows[0]
+        ? {
+            appName: settingsRows[0].app_name,
+            announcement: settingsRows[0].announcement,
+            registrationOpen: Boolean(settingsRows[0].registration_open),
+            maintenanceMode: Boolean(settingsRows[0].maintenance_mode),
+          }
+        : { appName: 'Novel Social', announcement: '', registrationOpen: true, maintenanceMode: false },
+    });
+  } catch (err) {
+    console.error('Workspace fetch error:', err);
+    res.status(500).json({ error: 'Failed to load workspace' });
+  }
+});
+
+// ================= BUSINESSES CRUD =================
+app.post('/api/businesses', requireAuth, async (req, res) => {
+  try {
+    const { name = '', industry = '', brandColor = '#D94E2A', timezone = 'Africa/Cairo', website = '', description = '' } = req.body || {};
+    if (!String(name).trim() || !String(industry).trim()) {
+      return res.status(400).json({ error: 'Name and industry are required' });
+    }
+    let cleanWebsite = String(website || '').trim().slice(0, 250);
+    if (cleanWebsite && !/^https?:\/\//i.test(cleanWebsite)) cleanWebsite = `https://${cleanWebsite}`;
+    const id = newId('biz_');
+    const now = new Date().toISOString();
+    await pool.query(
+      `INSERT INTO businesses (id, owner_id, name, industry, brand_color, timezone, website, description, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.user.uid, String(name).trim().slice(0, 100), String(industry).trim().slice(0, 60), String(brandColor).slice(0, 16), String(timezone).slice(0, 60), cleanWebsite, String(description || '').trim().slice(0, 400), now, now]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    console.error('Create business error:', err);
+    res.status(500).json({ error: 'Failed to create business' });
+  }
+});
+
+app.delete('/api/businesses/:id', requireAuth, async (req, res) => {
+  await pool.query('DELETE FROM businesses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+  res.json({ ok: true });
+});
+
+// ================= SOCIAL ACCOUNTS CRUD =================
+app.post('/api/accounts', requireAuth, async (req, res) => {
+  try {
+    const { platform = 'instagram', displayName = '', handle = '', followersCount = 0, autoPublish = true, webhookUrl = '', businessId = '' } = req.body || {};
+    if (!VALID_PLATFORMS.includes(platform)) return res.status(400).json({ error: 'Invalid platform' });
+    const id = newId('acc_');
+    const now = new Date().toISOString();
+    let cleanHook = String(webhookUrl || '').trim().slice(0, 300);
+    if (cleanHook && !/^https?:\/\//i.test(cleanHook)) cleanHook = `https://${cleanHook}`;
+    await pool.query(
+      `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, webhook_url, oauth_connected, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, 0, 0, ?, ?, 0, ?, ?)`,
+      [id, req.user.uid, String(businessId || '').slice(0, 64), platform, String(handle).trim().slice(0, 80), String(displayName).trim().slice(0, 100), Math.max(0, Number(followersCount) || 0), autoPublish ? 1 : 0, cleanHook, now, now]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    console.error('Add account error:', err);
+    res.status(500).json({ error: 'Failed to add channel' });
+  }
+});
+
+app.patch('/api/accounts/:id', requireAuth, async (req, res) => {
+  const { status, autoPublish } = req.body || {};
+  const now = new Date().toISOString();
+  if (status && ['connected', 'paused', 'reconnect_needed'].includes(status)) {
+    await pool.query('UPDATE social_accounts SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?', [status, now, req.params.id, req.user.uid]);
+  }
+  if (typeof autoPublish === 'boolean') {
+    await pool.query('UPDATE social_accounts SET auto_publish = ?, updated_at = ? WHERE id = ? AND owner_id = ?', [autoPublish ? 1 : 0, now, req.params.id, req.user.uid]);
+  }
+  res.json({ ok: true });
+});
+
+app.delete('/api/accounts/:id', requireAuth, async (req, res) => {
+  await pool.query('DELETE FROM social_accounts WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+  res.json({ ok: true });
+});
+
+// ================= POSTS CRUD =================
+app.post('/api/posts', requireAuth, async (req, res) => {
+  try {
+    const { title = '', content = '', platforms = [], status = 'draft', scheduledAt = null, mediaUrl = '', mediaType = 'none', hashtags = [], campaign = '', firstComment = '', businessId = '' } = req.body || {};
+    const validPl = (Array.isArray(platforms) ? platforms : []).filter((p) => VALID_PLATFORMS.includes(p));
+    if (!validPl.length) return res.status(400).json({ error: 'Select at least one platform' });
+    const id = newId('post_');
+    const now = new Date().toISOString();
+    const safeStatus = ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : 'draft';
+    await pool.query(
+      `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_url, media_type, hashtags_json, campaign, first_comment, metrics_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).trim().slice(0, 160), String(content).trim().slice(0, 5000), JSON.stringify(validPl), safeStatus, scheduledAt || null, String(mediaUrl || '').slice(0, 500), mediaType || 'none', JSON.stringify(Array.isArray(hashtags) ? hashtags.slice(0, 30) : []), String(campaign || '').slice(0, 100), String(firstComment || '').slice(0, 1000), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
+    );
+    res.status(201).json({ id });
+  } catch (err) {
+    console.error('Create post error:', err);
+    res.status(500).json({ error: 'Failed to create post' });
+  }
+});
+
+app.patch('/api/posts/:id', requireAuth, async (req, res) => {
+  try {
+    const { title, content, platforms, status, scheduledAt, mediaUrl, mediaType, hashtags, campaign, firstComment, approvalNote } = req.body || {};
+    const [rows] = await pool.query('SELECT * FROM posts WHERE id = ? AND owner_id = ? LIMIT 1', [req.params.id, req.user.uid]);
+    if (!rows.length) return res.status(404).json({ error: 'Post not found' });
+    const p = rows[0];
+    const now = new Date().toISOString();
+    await pool.query(
+      `UPDATE posts SET title=?, content=?, platforms_json=?, status=?, scheduled_at=?, media_url=?, media_type=?, hashtags_json=?, campaign=?, first_comment=?, approval_note=?, updated_at=? WHERE id=? AND owner_id=?`,
+      [
+        title !== undefined ? String(title).slice(0, 160) : p.title,
+        content !== undefined ? String(content).slice(0, 5000) : p.content,
+        Array.isArray(platforms) ? JSON.stringify(platforms.filter((x) => VALID_PLATFORMS.includes(x))) : p.platforms_json,
+        status && ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : p.status,
+        scheduledAt !== undefined ? scheduledAt : p.scheduled_at,
+        mediaUrl !== undefined ? String(mediaUrl).slice(0, 500) : p.media_url,
+        mediaType !== undefined ? mediaType : p.media_type,
+        Array.isArray(hashtags) ? JSON.stringify(hashtags.slice(0, 30)) : p.hashtags_json,
+        campaign !== undefined ? String(campaign).slice(0, 100) : p.campaign,
+        firstComment !== undefined ? String(firstComment).slice(0, 1000) : p.first_comment,
+        approvalNote !== undefined ? String(approvalNote).slice(0, 500) : p.approval_note,
+        now,
+        req.params.id,
+        req.user.uid,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Update post error:', err);
+    res.status(500).json({ error: 'Failed to update post' });
+  }
+});
+
+app.delete('/api/posts/:id', requireAuth, async (req, res) => {
+  await pool.query('DELETE FROM posts WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+  res.json({ ok: true });
+});
+
+// ================= INBOX CRUD =================
+app.post('/api/inbox', requireAuth, async (req, res) => {
+  const { platform = 'instagram', type = 'comment', senderName = 'Customer', senderHandle = '@user', message = '', sentiment = 'neutral', businessId = '' } = req.body || {};
+  const id = newId('inb_');
+  const now = new Date().toISOString();
+  await pool.query(
+    `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
+    [id, req.user.uid, String(businessId || '').slice(0, 64), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', type, String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), String(message).slice(0, 2000), sentiment, now]
+  );
+  res.status(201).json({ id });
+});
+
+app.patch('/api/inbox/:id', requireAuth, async (req, res) => {
+  const { status, replyText } = req.body || {};
+  const now = new Date().toISOString();
+  if (replyText !== undefined) {
+    await pool.query(
+      'UPDATE inbox_items SET reply_text = ?, replied_at = ?, status = ? WHERE id = ? AND owner_id = ?',
+      [String(replyText).slice(0, 2000), now, status || 'replied', req.params.id, req.user.uid]
+    );
+  } else if (status) {
+    await pool.query('UPDATE inbox_items SET status = ? WHERE id = ? AND owner_id = ?', [status, req.params.id, req.user.uid]);
+  }
+  res.json({ ok: true });
+});
+
+// ================= MEDIA CRUD & UPLOAD =================
+app.post('/api/media', requireAuth, async (req, res) => {
+  const { title = 'Asset', url = '', type = 'image', folder = 'General', aspectRatio = '16:9', tags = [], businessId = '' } = req.body || {};
+  const id = newId('med_');
+  const now = new Date().toISOString();
+  await pool.query(
+    `INSERT INTO media_assets (id, owner_id, business_id, title, url, type, folder, aspect_ratio, tags_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).slice(0, 120), String(url).slice(0, 500), type, String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
+  );
+  res.status(201).json({ id });
+});
+
+const ALLOWED_MIME = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+app.post('/api/media/upload', requireAuth, async (req, res) => {
+  try {
+    const { dataUrl, title = 'Uploaded Asset', folder = 'Uploads', aspectRatio = '16:9', tags = [], businessId = '' } = req.body || {};
+    const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+    if (!match) return res.status(400).json({ error: 'Unsupported image format' });
+    const ext = ALLOWED_MIME[match[1]];
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length > 6 * 1024 * 1024) return res.status(413).json({ error: 'Image exceeds 6MB limit' });
+    const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, fileName), buf);
+    const publicUrl = `${getAppBaseUrl(req)}/uploads/${fileName}`;
+    const id = newId('med_');
+    const now = new Date().toISOString();
+    await pool.query(
+      `INSERT INTO media_assets (id, owner_id, business_id, title, url, type, folder, aspect_ratio, tags_json, created_at)
+       VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, ?)`,
+      [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).slice(0, 120), publicUrl, String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
+    );
+    res.status(201).json({ id, url: publicUrl });
+  } catch (err) {
+    console.error('Upload error:', err);
+    res.status(500).json({ error: 'Upload failed' });
+  }
+});
+
+app.delete('/api/media/:id', requireAuth, async (req, res) => {
+  await pool.query('DELETE FROM media_assets WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+  res.json({ ok: true });
+});
+
+// ================= TEAM CRUD =================
+app.post('/api/team', requireAuth, async (req, res) => {
+  const { name = '', email = '', role = 'editor', assignedPlatforms = [], businessId = '' } = req.body || {};
+  const id = newId('tm_');
+  const now = new Date().toISOString();
+  await pool.query(
+    `INSERT INTO team_members (id, owner_id, business_id, name, email, role, status, assigned_platforms_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'invited', ?, ?)`,
+    [id, req.user.uid, String(businessId || '').slice(0, 64), String(name).slice(0, 100), String(email).slice(0, 160), role, JSON.stringify(Array.isArray(assignedPlatforms) ? assignedPlatforms : []), now]
+  );
+  res.status(201).json({ id });
+});
+
+app.delete('/api/team/:id', requireAuth, async (req, res) => {
+  await pool.query('DELETE FROM team_members WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+  res.json({ ok: true });
+});
+
+// ================= SEED STARTER WORKSPACE =================
+app.post('/api/seed', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const [[existing]] = await pool.query('SELECT COUNT(*) AS cnt FROM businesses WHERE owner_id = ?', [uid]);
+    if (Number(existing?.cnt || 0) > 0 && !req.body?.force) {
+      return res.json({ ok: true, skipped: true });
+    }
+    const now = new Date().toISOString();
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const biz1 = newId('biz_');
+    const biz2 = newId('biz_');
+
+    await pool.query(
+      `INSERT INTO businesses (id, owner_id, name, industry, brand_color, timezone, website, description, created_at, updated_at) VALUES
+       (?, ?, 'Novel Studio', 'التسويق الرقمي والحلول المتكاملة', '#D94E2A', 'Africa/Cairo', 'https://novelallin.com', 'البراند الرئيسي لإدارة الحملات والمحتوى.', ?, ?),
+       (?, ?, 'Smart Nutrition Plus', 'التغذية والرعاية الصحية', '#0F766E', 'Africa/Cairo', 'https://smartnutritionplus.com', 'براند متخصص في التغذية الصحية.', ?, ?)`,
+      [biz1, uid, now, now, biz2, uid, now, now]
+    );
+
+    const channels = [
+      [newId('acc_'), uid, biz1, 'facebook', '@novelallin', 'Novel Official Page'],
+      [newId('acc_'), uid, biz1, 'instagram', '@novel.allin', 'Novel Instagram'],
+      [newId('acc_'), uid, biz1, 'tiktok', '@novelallin', 'Novel TikTok'],
+      [newId('acc_'), uid, biz1, 'x', '@novelallin', 'Novel X'],
+      [newId('acc_'), uid, biz1, 'linkedin', 'novel-allin', 'Novel LinkedIn'],
+      [newId('acc_'), uid, biz1, 'youtube', '@novelallin', 'Novel YouTube'],
+      [newId('acc_'), uid, biz2, 'instagram', '@smartnutritionplus', 'Smart Nutrition IG'],
+      [newId('acc_'), uid, biz2, 'facebook', '@smartnutritionplus', 'Smart Nutrition FB'],
+    ];
+    for (const [id, o, b, pl, h, dn] of channels) {
+      await pool.query(
+        `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'connected', 0, 0, 0, 1, 0, ?, ?)`,
+        [id, o, b, pl, h, dn, now, now]
+      );
+    }
+
+    await pool.query(
+      `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_type, hashtags_json, campaign, metrics_json, created_at, updated_at)
+       VALUES (?, ?, ?, 'إطلاق حملة Novel Social الجديدة', 'فكرة واحدة، ست منصات تتنفّس معها — حضور رقمي له اتجاه واضح.', ?, 'scheduled', ?, 'none', ?, 'Launch', ?, ?, ?)`,
+      [newId('post_'), uid, biz1, JSON.stringify(['facebook', 'instagram', 'tiktok']), tomorrow, JSON.stringify(['#NovelSocial', '#Novel']), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
+    );
+
+    await pool.query(
+      `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
+       VALUES (?, ?, ?, 'instagram', 'comment', 'سارة أحمد', '@sara.a', 'ممكن تفاصيل باقات إدارة السوشيال ميديا؟', 'positive', 'unread', ?)`,
+      [newId('inb_'), uid, biz1, now]
+    );
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Seed error:', err);
+    res.status(500).json({ error: 'Seed failed' });
+  }
+});
+
+// ================= OAUTH 2.0 & META GRAPH API v21 =================
+app.get('/api/integrations/status', requireAuth, (req, res) => {
   const platforms = VALID_PLATFORMS.map((pid) => {
     const cfg = OAUTH_PROVIDERS[pid];
-    const configured = Boolean(process.env[cfg.envClientId] && process.env[cfg.envClientSecret]);
     return {
       platform: pid,
-      oauthConfigured: configured,
+      oauthConfigured: Boolean(process.env[cfg.envClientId] && process.env[cfg.envClientSecret]),
       envVars: [cfg.envClientId, cfg.envClientSecret],
       callbackUrl: `${getAppBaseUrl(req)}/api/oauth/${pid}/callback`,
       webhookEndpoint: `${getAppBaseUrl(req)}/api/webhooks/${pid}`,
     };
   });
-
   res.json({
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     cronSecretConfigured: Boolean(process.env.CRON_SECRET),
@@ -254,80 +986,44 @@ app.get('/api/integrations/status', requireAuth, async (req, res) => {
   });
 });
 
-// Start OAuth 2.0 Authorization flow for a social platform + business
-app.get('/api/oauth/:platform/start', requireAuth, async (req, res) => {
+app.get('/api/oauth/:platform/start', requireAuth, (req, res) => {
   const platform = String(req.params.platform || '').toLowerCase();
   const businessId = String(req.query.businessId || '').trim();
   const cfg = OAUTH_PROVIDERS[platform];
-  if (!cfg) {
-    return res.status(400).json({ error: 'Unsupported platform' });
-  }
+  if (!cfg) return res.status(400).json({ error: 'Unsupported platform' });
   const clientId = process.env[cfg.envClientId];
   if (!clientId) {
     return res.status(501).json({
-      error: `OAuth credentials missing on server. Configure ${cfg.envClientId} and ${cfg.envClientSecret} in .env.`,
+      error: `Configure ${cfg.envClientId} and ${cfg.envClientSecret} in .env.`,
       envVars: [cfg.envClientId, cfg.envClientSecret],
-      callbackUrl: `${getAppBaseUrl(req)}/api/oauth/${platform}/callback`,
     });
   }
-
-  const statePayload = {
-    uid: req.user.uid,
-    businessId,
-    platform,
-    nonce: crypto.randomBytes(8).toString('hex'),
-    ts: Date.now(),
-  };
-  const state = encodeURIComponent(encryptJson(statePayload));
+  const state = encodeURIComponent(
+    encryptJson({ uid: req.user.uid, businessId, platform, nonce: crypto.randomBytes(8).toString('hex'), ts: Date.now() })
+  );
   const redirectUri = `${getAppBaseUrl(req)}/api/oauth/${platform}/callback`;
-
-  const params = new URLSearchParams({
-    response_type: 'code',
-    redirect_uri: redirectUri,
-    scope: cfg.scope,
-    state,
-  });
-  if (platform === 'tiktok') {
-    params.set('client_key', clientId);
-  } else {
-    params.set('client_id', clientId);
-  }
+  const params = new URLSearchParams({ response_type: 'code', redirect_uri: redirectUri, scope: cfg.scope, state });
+  if (platform === 'tiktok') params.set('client_key', clientId);
+  else params.set('client_id', clientId);
   if (platform === 'youtube') {
     params.set('access_type', 'offline');
     params.set('prompt', 'consent');
   }
-
-  res.json({
-    authorizationUrl: `${cfg.authUrl}?${params.toString()}`,
-    callbackUrl: redirectUri,
-  });
+  res.json({ authorizationUrl: `${cfg.authUrl}?${params.toString()}`, callbackUrl: redirectUri });
 });
 
-// OAuth 2.0 Callback handler (exchanges code & saves AES-256-GCM encrypted token in server-only oauthTokens)
 app.get('/api/oauth/:platform/callback', async (req, res) => {
   const platform = String(req.params.platform || '').toLowerCase();
   const code = String(req.query.code || '');
   const stateRaw = String(req.query.state || '');
   const cfg = OAUTH_PROVIDERS[platform];
-
-  if (!cfg || !code || !stateRaw) {
-    return res.status(400).send('Invalid OAuth callback parameters.');
-  }
+  if (!cfg || !code || !stateRaw) return res.redirect(`/?oauth=error&platform=${encodeURIComponent(platform)}`);
 
   try {
-    const rawBuf = Buffer.from(decodeURIComponent(stateRaw), 'base64');
-    const iv = rawBuf.subarray(0, 12);
-    const tag = rawBuf.subarray(12, 28);
-    const enc = rawBuf.subarray(28);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
-    decipher.setAuthTag(tag);
-    const state = JSON.parse(Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8'));
-
+    const state = decryptJson(decodeURIComponent(stateRaw));
     const clientId = process.env[cfg.envClientId];
     const clientSecret = process.env[cfg.envClientSecret];
-    if (!clientId || !clientSecret) {
-      return res.status(501).send('OAuth server credentials not configured.');
-    }
+    if (!clientId || !clientSecret) return res.redirect(`/?oauth=error&platform=${encodeURIComponent(platform)}`);
 
     const redirectUri = `${getAppBaseUrl(req)}/api/oauth/${platform}/callback`;
     const body = new URLSearchParams({
@@ -346,13 +1042,12 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
     });
     const tokenData = await tokenResp.json().catch(() => ({}));
     if (!tokenResp.ok || tokenData.error) {
-      return res.status(400).send(`OAuth exchange failed: ${JSON.stringify(tokenData)}`);
+      return res.redirect(`/?oauth=error&platform=${encodeURIComponent(platform)}`);
     }
 
     const now = new Date().toISOString();
-    let storedPayload = { ...tokenData };
+    const storedPayload = { ...tokenData };
 
-    // Meta (Facebook & Instagram): exchange for 60-day long-lived token and import real Pages & IG Business accounts
     if ((platform === 'facebook' || platform === 'instagram') && tokenData.access_token) {
       try {
         const llUrl = `https://graph.facebook.com/v21.0/oauth/access_token?${new URLSearchParams({
@@ -376,75 +1071,46 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
         const pages = Array.isArray(pagesJson.data) ? pagesJson.data : [];
         storedPayload.pages = pages;
 
-        // Auto-import connected Facebook Pages & linked Instagram Business accounts
         for (const page of pages) {
           if (page.id && page.name) {
-            const fbDocId = `fb_${state.uid}_${page.id}`;
-            await adminDb.collection('socialAccounts').doc(fbDocId).set(
-              {
-                ownerId: state.uid,
-                businessId: state.businessId || '',
-                platform: 'facebook',
-                handle: `@${String(page.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || page.id}`,
-                displayName: String(page.name).slice(0, 100),
-                status: 'connected',
-                followersCount: Number(page.fan_count) || 0,
-                engagementRate: 0,
-                monthlyReach: 0,
-                autoPublish: true,
-                oauthConnected: true,
-                createdAt: now,
-                updatedAt: now,
-              },
-              { merge: true }
+            const fbId = `fb_${state.uid}_${page.id}`;
+            const handle = `@${String(page.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || page.id}`;
+            await pool.query(
+              `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
+               VALUES (?, ?, ?, 'facebook', ?, ?, 'connected', ?, 0, 0, 1, 1, ?, ?)
+               ON DUPLICATE KEY UPDATE display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
+              [fbId, state.uid, state.businessId || '', handle.slice(0, 80), String(page.name).slice(0, 100), Number(page.fan_count) || 0, now, now]
             );
           }
-
           const ig = page.instagram_business_account;
           if (ig?.id) {
-            const igDocId = `ig_${state.uid}_${ig.id}`;
-            await adminDb.collection('socialAccounts').doc(igDocId).set(
-              {
-                ownerId: state.uid,
-                businessId: state.businessId || '',
-                platform: 'instagram',
-                handle: ig.username ? `@${ig.username}` : `@ig_${ig.id}`,
-                displayName: String(ig.name || ig.username || page.name || 'Instagram Business').slice(0, 100),
-                status: 'connected',
-                followersCount: Number(ig.followers_count) || 0,
-                engagementRate: 0,
-                monthlyReach: 0,
-                autoPublish: true,
-                oauthConnected: true,
-                createdAt: now,
-                updatedAt: now,
-              },
-              { merge: true }
+            const igId = `ig_${state.uid}_${ig.id}`;
+            await pool.query(
+              `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
+               VALUES (?, ?, ?, 'instagram', ?, ?, 'connected', ?, 0, 0, 1, 1, ?, ?)
+               ON DUPLICATE KEY UPDATE display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
+              [igId, state.uid, state.businessId || '', (ig.username ? `@${ig.username}` : `@ig_${ig.id}`).slice(0, 80), String(ig.name || ig.username || page.name || 'Instagram Business').slice(0, 100), Number(ig.followers_count) || 0, now, now]
             );
           }
         }
       } catch (metaErr) {
-        console.error('Meta pages import warning:', metaErr instanceof Error ? metaErr.message : metaErr);
+        console.error('Meta import warning:', metaErr);
       }
     }
 
     const tokenDocId = `${state.uid}_${state.businessId || 'default'}_${platform}`;
-    await adminDb.collection('oauthTokens').doc(tokenDocId).set({
-      ownerId: state.uid,
-      businessId: state.businessId || 'default',
-      platform,
-      encryptedPayload: encryptJson(storedPayload),
-      updatedAt: now,
-    });
+    await pool.query(
+      `INSERT INTO oauth_tokens (id, owner_id, business_id, platform, encrypted_payload, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE encrypted_payload=VALUES(encrypted_payload), updated_at=VALUES(updated_at)`,
+      [tokenDocId, state.uid, state.businessId || 'default', platform, encryptJson(storedPayload), now]
+    );
 
-    await adminDb.collection('activityLogs').add({
-      ownerId: state.uid,
-      businessId: state.businessId || '',
-      action: 'oauth_connected',
-      summary: `Connected live OAuth credentials for ${platform}`,
-      platforms: [platform],
-      createdAt: now,
-    });
+    await pool.query(
+      `INSERT INTO activity_logs (id, owner_id, business_id, action, summary, platforms_json, created_at)
+       VALUES (?, ?, ?, 'oauth_connected', ?, ?, ?)`,
+      [newId('log_'), state.uid, state.businessId || '', `Connected OAuth 2.0 for ${platform}`, JSON.stringify([platform]), now]
+    );
 
     res.redirect(`/?oauth=success&platform=${encodeURIComponent(platform)}`);
   } catch (err) {
@@ -453,460 +1119,99 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
   }
 });
 
-// Incoming Social Platform Webhook receiver (Meta verify challenge + event ingestion)
+// ================= WEBHOOKS =================
 app.get('/api/webhooks/:platform', (req, res) => {
-  const mode = req.query['hub.mode'];
-  const token = req.query['hub.verify_token'];
-  const challenge = req.query['hub.challenge'];
-  if (mode === 'subscribe' && token && token === process.env.WEBHOOK_VERIFY_TOKEN) {
-    return res.status(200).send(String(challenge || ''));
+  if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] && req.query['hub.verify_token'] === process.env.WEBHOOK_VERIFY_TOKEN) {
+    return res.status(200).send(String(req.query['hub.challenge'] || ''));
   }
   res.status(403).json({ error: 'Webhook verification token mismatch' });
 });
 
 app.post('/api/webhooks/:platform', async (req, res) => {
   const platform = String(req.params.platform || '').toLowerCase();
-  if (!VALID_PLATFORMS.includes(platform)) {
-    return res.status(400).json({ error: 'Unsupported platform' });
-  }
-  const secret = req.headers['x-webhook-secret'];
-  if (process.env.WEBHOOK_VERIFY_TOKEN && secret !== process.env.WEBHOOK_VERIFY_TOKEN) {
-    return res.status(401).json({ error: 'Unauthorized webhook' });
-  }
+  if (!VALID_PLATFORMS.includes(platform)) return res.status(400).json({ error: 'Unsupported platform' });
   const { ownerId, businessId, senderName, senderHandle, message, type = 'comment' } = req.body || {};
   if (ownerId && senderName && message) {
-    await adminDb.collection('inboxItems').add({
-      ownerId: String(ownerId).slice(0, 128),
-      businessId: String(businessId || '').slice(0, 128),
-      platform,
-      type: ['comment', 'dm', 'mention', 'review'].includes(type) ? type : 'comment',
-      senderName: String(senderName).slice(0, 100),
-      senderHandle: String(senderHandle || '@user').slice(0, 80),
-      message: String(message).slice(0, 2000),
-      sentiment: /urgent|سعر|مشكلة|شكوى|price|help|issue/i.test(String(message)) ? 'urgent' : 'neutral',
-      status: 'unread',
-      createdAt: new Date().toISOString(),
-    });
+    await pool.query(
+      `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
+      [newId('inb_'), String(ownerId).slice(0, 64), String(businessId || '').slice(0, 64), platform, type, String(senderName).slice(0, 100), String(senderHandle || '@user').slice(0, 80), String(message).slice(0, 2000), /urgent|سعر|مشكلة|شكوى|price|help/i.test(String(message)) ? 'urgent' : 'neutral', new Date().toISOString()]
+    );
   }
   res.json({ ok: true });
 });
 
-// Real Device Media File Upload (validates image MIME + saves to /uploads & Firestore)
-const ALLOWED_MIME = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-};
-
-app.post('/api/media/upload', requireAuth, async (req, res) => {
-  try {
-    const {
-      dataUrl,
-      title = 'Uploaded Asset',
-      folder = 'Uploads',
-      aspectRatio = '16:9',
-      tags = [],
-      businessId = '',
-    } = req.body || {};
-
-    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
-      return res.status(400).json({ error: 'Please select a valid image file (JPG, PNG, WebP, GIF)' });
-    }
-
-    const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=]+)$/);
-    if (!match) {
-      return res.status(400).json({ error: 'Malformed image payload' });
-    }
-
-    const mime = match[1].toLowerCase();
-    const ext = ALLOWED_MIME[mime];
-    if (!ext) {
-      return res.status(400).json({ error: 'Unsupported image format' });
-    }
-
-    const buf = Buffer.from(match[2], 'base64');
-    if (buf.length === 0 || buf.length > 5 * 1024 * 1024) {
-      return res.status(400).json({ error: 'Image must be between 1 byte and 5 MB' });
-    }
-
-    const safeUid = req.user.uid.replace(/[^a-zA-Z0-9_-]/g, '');
-    const userDir = path.join(UPLOADS_DIR, safeUid);
-    fs.mkdirSync(userDir, { recursive: true });
-    const filename = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-    fs.writeFileSync(path.join(userDir, filename), buf);
-
-    const urlPath = `/uploads/${safeUid}/${filename}`;
-    const cleanTags = Array.isArray(tags)
-      ? tags.map((t) => String(t).trim().slice(0, 32)).filter(Boolean).slice(0, 15)
-      : [];
-
-    const now = new Date().toISOString();
-    const docRef = await adminDb.collection('mediaAssets').add({
-      ownerId: req.user.uid,
-      businessId: String(businessId || '').slice(0, 128),
-      title: String(title).trim().slice(0, 120) || 'Uploaded Image',
-      url: urlPath,
-      type: 'image',
-      folder: String(folder).trim().slice(0, 60) || 'Uploads',
-      aspectRatio: String(aspectRatio).trim().slice(0, 20) || '16:9',
-      tags: cleanTags,
-      createdAt: now,
-    });
-
-    res.json({ ok: true, id: docRef.id, url: urlPath });
-  } catch (err) {
-    console.error('Upload error:', err);
-    res.status(500).json({ error: 'Failed to upload image' });
-  }
-});
-
-function buildFallbackCopy({ topic, tone, language, platforms, businessName }) {
-  const cleanTopic = String(topic || '').trim().slice(0, 240);
-  const brandPrefix = businessName ? `${businessName} — ` : '';
-  const selected = Array.isArray(platforms)
-    ? platforms.filter((p) => VALID_PLATFORMS.includes(p))
-    : ['instagram', 'x'];
-  const effectivePlatforms = selected.length ? selected : ['instagram', 'x'];
-
-  const isAr = language === 'ar';
-  const isBilingual = language === 'bilingual';
-
-  const toneAr = {
-    professional: {
-      hook: `${brandPrefix}نظرة استراتيجية جديدة حول ${cleanTopic}:`,
-      body: `النتائج الحقيقية تبدأ بالتنفيذ المنظم وفهم جمهورك بدقة. جمعنا لك أهم الخطوات العملية لتطوير ${cleanTopic} ومضاعفة العائد خلال الأسابيع القادمة.`,
-      cta: `شاركنا في التعليقات: ما هو أكبر تحدٍ يواجهك حالياً في هذا المجال؟`,
-      firstComment: `اطلع على الدليل الكامل عبر الرابط في البايو، واحفظ المنشور للرجوع إليه لاحقاً.`,
-    },
-    engaging: {
-      hook: `لو لسه بتفكر في ${cleanTopic}، لازم تشوف التفاصيل دي من ${businessName || 'فريقنا'}!`,
-      body: `غيّرنا قواعد اللعبة بالكامل مع ${cleanTopic} — تجربة أسرع، نتائج أوضح، وتفاعل أعلى من أول لحظة.`,
-      cta: `قولنا رأيك في كومنت، واعمل منشن لصاحبك اللي محتاج يشوف البوست ده!`,
-      firstComment: `أي سؤال عن التفاصيل أو الباقات؟ ابعتلنا رسالة مباشرة وفريقنا هيرد عليك فوراً.`,
-    },
-    promotional: {
-      hook: `إطلاق حصري الآن من ${businessName || 'علامتنا'}: ${cleanTopic}`,
-      body: `ارتقِ بتجربتك مع أحدث عرض على ${cleanTopic}. قيمة استثنائية ومزايا متوفرة لفترة محدودة فقط لمتابعينا.`,
-      cta: `اطلب الآن عبر الرابط في البايو قبل انتهاء العرض.`,
-      firstComment: `العرض ساري لمدة 72 ساعة فقط — استخدم كود YK2026 عند الطلب.`,
-    },
-    educational: {
-      hook: `3 قواعد ذهبية لازم تعرفها عن ${cleanTopic}:`,
-      body: `1️⃣ ابدأ بتحديد الهدف الأساسي بوضوح.\n2️⃣ ركّز على القيمة المقدمة لجمهورك في أول 3 ثوانٍ.\n3️⃣ قِس الأداء أسبوعياً وحسّن المحتوى بناءً على الأرقام الفعلية.`,
-      cta: `احفظ البوست ده كمرجع سريع، وقولنا أي نقطة هتطبقها أولاً؟`,
-      firstComment: `لو عايز الجزء الثاني بأمثلة عملية أكثر، اكتب "مهتم" في التعليقات!`,
-    },
-    viral: {
-      hook: `الحقيقة التي لا يخبرك بها أحد عن ${cleanTopic}...`,
-      body: `أغلب الناس يركزون على التفاصيل الثانوية ويتجاهلون العامل الأهم في ${cleanTopic}. بعد تحليل مئات التجارب الناجحة، الخلاصة أبسط مما تتخيل.`,
-      cta: `تتفق ولا تختلف؟ اكتب رأيك الصريح تحت!`,
-      firstComment: `شارك المنشور مع فريقك لتبدأوا التطبيق من اليوم.`,
-    },
-  };
-
-  const toneEn = {
-    professional: {
-      hook: `${brandPrefix}A sharper playbook for ${cleanTopic}:`,
-      body: `Consistent growth rarely happens by chance. Here is our structured breakdown for elevating ${cleanTopic} with measurable impact across every channel.`,
-      cta: `What is the single biggest bottleneck your team is solving right now? Share below.`,
-      firstComment: `Explore the full breakdown via the link in bio and bookmark this post for your next sprint.`,
-    },
-    engaging: {
-      hook: `If ${cleanTopic} is on your radar this week, don't scroll past this.`,
-      body: `We rebuilt the experience around ${cleanTopic} from the ground up — cleaner workflows, faster turnaround, and standout results from day one.`,
-      cta: `Drop your thoughts below and tag someone who needs to see this today.`,
-      firstComment: `Have questions? Send us a DM and our team will walk you through it.`,
-    },
-    promotional: {
-      hook: `Now Live${businessName ? ` at ${businessName}` : ''}: ${cleanTopic}`,
-      body: `Experience the next level of ${cleanTopic}. Precision-crafted with exclusive launch perks available for a limited window.`,
-      cta: `Tap the link in bio to claim early access before slots close.`,
-      firstComment: `Launch window closes in 72 hours — use code YK2026 at checkout.`,
-    },
-    educational: {
-      hook: `3 essential principles to master ${cleanTopic}:`,
-      body: `1. Lead with clarity in the first 3 seconds.\n2. Tailor format and pacing to each audience channel.\n3. Review retention & click metrics weekly and iterate fast.`,
-      cta: `Save this checklist for your next campaign and let us know which step you're prioritizing.`,
-      firstComment: `Reply "GUIDE" if you want part two with real campaign templates.`,
-    },
-    viral: {
-      hook: `Unpopular opinion about ${cleanTopic}:`,
-      body: `Most playbooks overcomplicate ${cleanTopic} and miss the 20% that drives 80% of results. Focus on rhythm, craft, and audience timing instead.`,
-      cta: `Agree or disagree? Let's debate in the comments.`,
-      firstComment: `Send this to your content partner so you can test it this week.`,
-    },
-  };
-
-  const chosenAr = toneAr[tone] || toneAr.engaging;
-  const chosenEn = toneEn[tone] || toneEn.engaging;
-
-  let content = '';
-  let firstComment = '';
-
-  if (isBilingual) {
-    content = `${chosenAr.hook}\n${chosenAr.body}\n${chosenAr.cta}\n\n—\n\n${chosenEn.hook}\n${chosenEn.body}\n${chosenEn.cta}`;
-    firstComment = `${chosenAr.firstComment} | ${chosenEn.firstComment}`;
-  } else if (isAr) {
-    content = `${chosenAr.hook}\n\n${chosenAr.body}\n\n${chosenAr.cta}`;
-    firstComment = chosenAr.firstComment;
-  } else {
-    content = `${chosenEn.hook}\n\n${chosenEn.body}\n\n${chosenEn.cta}`;
-    firstComment = chosenEn.firstComment;
-  }
-
-  if (effectivePlatforms.length === 1 && effectivePlatforms[0] === 'x' && content.length > 240) {
-    content = isAr
-      ? `${chosenAr.hook} ${chosenAr.cta}`.slice(0, 240)
-      : `${chosenEn.hook} ${chosenEn.cta}`.slice(0, 240);
-  }
-
-  const slugWords = cleanTopic
-    .replace(/[^\p{L}\p{N}\s]/gu, '')
-    .split(/\s+/)
-    .filter((w) => w.length > 2)
-    .slice(0, 3);
-
-  const hashtags = [
-    ...slugWords.map((w) => `#${w}`),
-    ...(isAr || isBilingual ? ['#تسويق_رقمي', '#صناعة_المحتوى', '#نمو_الأعمال'] : []),
-    ...(!isAr || isBilingual ? ['#SocialStrategy', '#ContentStudio', '#DigitalGrowth'] : []),
-  ].slice(0, 7);
-
-  return {
-    title: cleanTopic.slice(0, 120),
-    content,
-    firstComment,
-    hashtags,
-    provider: 'studio-engine',
-  };
-}
-
-async function generateWithGemini(promptText) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const resp = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: promptText }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.8 },
-      }),
-    }
-  );
-  if (!resp.ok) return null;
-  const data = await resp.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) return null;
-  return JSON.parse(text);
-}
-
-app.post('/api/ai/generate', requireAuth, async (req, res) => {
-  try {
-    const {
-      topic,
-      tone = 'engaging',
-      language = 'ar',
-      platforms = ['instagram', 'facebook'],
-      businessId = '',
-      businessName = '',
-    } = req.body || {};
-    if (!topic || typeof topic !== 'string' || topic.trim().length < 2) {
-      return res.status(400).json({ error: 'Topic is required (at least 2 characters)' });
-    }
-
-    let generated = null;
-    if (process.env.GEMINI_API_KEY) {
-      try {
-        const prompt = `You are a senior social media strategist for "${businessName || 'Novel Social'}".
-Write a ${tone} social media post in ${language === 'ar' ? 'Arabic' : language === 'bilingual' ? 'Bilingual Arabic and English' : 'English'} about: "${topic.trim()}".
-Target platforms: ${Array.isArray(platforms) ? platforms.join(', ') : 'instagram'}.
-Return strict JSON with keys: {"title": string (<=120 chars), "content": string (<=2000 chars), "firstComment": string (<=400 chars), "hashtags": string[] (5-7 items starting with #)}.`;
-        const ai = await generateWithGemini(prompt);
-        if (ai && typeof ai.content === 'string') {
-          generated = {
-            title: String(ai.title || topic).slice(0, 120),
-            content: String(ai.content).slice(0, 4800),
-            firstComment: String(ai.firstComment || '').slice(0, 900),
-            hashtags: Array.isArray(ai.hashtags) ? ai.hashtags.slice(0, 10).map(String) : ['#NovelSocial'],
-            provider: 'gemini',
-          };
-        }
-      } catch (geminiErr) {
-        console.warn('Gemini fallback triggered:', geminiErr instanceof Error ? geminiErr.message : geminiErr);
-      }
-    }
-
-    if (!generated) {
-      generated = buildFallbackCopy({ topic, tone, language, platforms, businessName });
-    }
-
-    const now = new Date().toISOString();
-    await adminDb.collection('activityLogs').add({
-      ownerId: req.user.uid,
-      businessId: String(businessId || '').slice(0, 128),
-      action: 'ai_copy_generated',
-      summary: `Generated ${language.toUpperCase()} ${tone} copy (${generated.provider}) for "${generated.title.slice(0, 70)}"`,
-      platforms: Array.isArray(platforms) ? platforms.filter((p) => VALID_PLATFORMS.includes(p)) : [],
-      createdAt: now,
-    });
-
-    res.json(generated);
-  } catch (err) {
-    console.error('AI generate error:', err);
-    res.status(500).json({ error: 'Failed to generate content' });
-  }
-});
-
-// AI Smart Inbox Reply Suggestions + Sentiment Classification
-app.post('/api/ai/reply-suggest', requireAuth, async (req, res) => {
-  try {
-    const { message = '', platform = 'instagram', businessName = '', language = 'ar' } = req.body || {};
-    const cleanMsg = String(message).trim().slice(0, 1200);
-    if (!cleanMsg) return res.status(400).json({ error: 'Message is required' });
-
-    if (process.env.GEMINI_API_KEY) {
-      try {
-        const prompt = `You are customer care for "${businessName || 'Novel Social'}" on ${platform}.
-Incoming message: "${cleanMsg}"
-Return strict JSON: {"sentiment": "positive"|"neutral"|"urgent", "suggestions": [3 concise helpful replies in ${language === 'ar' ? 'Arabic' : 'English'}]}`;
-        const ai = await generateWithGemini(prompt);
-        if (ai && Array.isArray(ai.suggestions) && ai.suggestions.length > 0) {
-          return res.json({
-            sentiment: ['positive', 'neutral', 'urgent'].includes(ai.sentiment) ? ai.sentiment : 'neutral',
-            suggestions: ai.suggestions.slice(0, 3).map((s) => String(s).slice(0, 500)),
-            provider: 'gemini',
-          });
-        }
-      } catch {
-        // Fallback below
-      }
-    }
-
-    const isUrgent = /سعر|بكام|مشكلة|شكوى|شحن|تفاصيل|حجز|price|cost|shipping|urgent|issue|help/i.test(cleanMsg);
-    const isPositive = /ممتاز|رائع|تحفة|عالمي|شكراً|love|great|awesome|amazing/i.test(cleanMsg);
-    const sentiment = isUrgent ? 'urgent' : isPositive ? 'positive' : 'neutral';
-    const suggestions =
-      language === 'ar'
-        ? [
-            `أهلاً بك في ${businessName || 'فريقنا'}! أرسلنا لك كل التفاصيل والأسعار الآن في رسالة خاصة.`,
-            `شكراً لتواصلك معنا! فريق خدمة العملاء متاح لمساعدتك فوراً — هل تفضل التواصل هنا أم عبر الواتساب؟`,
-            `يسعدنا جداً اهتمامك! تقدر تراجع تفاصيل العرض الكاملة من الرابط في البايو أو ابعتلنا استفسارك وهنرد حالاً.`,
-          ]
-        : [
-            `Thanks for reaching out to ${businessName || 'our team'}! We just sent you the full details via DM.`,
-            `Appreciate your message! Our team is here to help — let us know what you need and we'll sort it right away.`,
-            `So glad you connected with us! Check the link in bio for full details or reply here with any question.`,
-          ];
-
-    res.json({ sentiment, suggestions, provider: 'studio-engine' });
-  } catch (err) {
-    console.error('Reply suggest error:', err);
-    res.status(500).json({ error: 'Failed to generate reply suggestions' });
-  }
-});
-
-// Core multi-platform post publishing helper (used by both manual Publish Now & Cron Auto-Scheduler)
+// ================= PUBLISH & SCHEDULER =================
 async function executePublishPost(postId, expectedOwnerId = null) {
-  const postRef = adminDb.collection('posts').doc(postId);
-  const snap = await postRef.get();
-  if (!snap.exists) {
+  const [rows] = await pool.query('SELECT * FROM posts WHERE id = ? LIMIT 1', [postId]);
+  if (!rows.length) {
     const err = new Error('Post not found');
     err.status = 404;
     throw err;
   }
-
-  const post = snap.data();
-  if (expectedOwnerId && post.ownerId !== expectedOwnerId) {
-    const err = new Error('Forbidden: you do not own this post');
+  const post = rows[0];
+  if (expectedOwnerId && post.owner_id !== expectedOwnerId) {
+    const err = new Error('Forbidden');
     err.status = 403;
     throw err;
   }
-
-  const platforms = Array.isArray(post.platforms)
-    ? post.platforms.filter((p) => VALID_PLATFORMS.includes(p))
-    : [];
-  if (platforms.length === 0) {
-    const err = new Error('Select at least one valid social platform before publishing');
-    err.status = 400;
-    throw err;
-  }
-
-  const violations = [];
-  for (const platform of platforms) {
-    const limit = PLATFORM_LIMITS[platform];
-    if ((post.content || '').length > limit) {
-      violations.push(`${platform} exceeds ${limit} character limit`);
+  const platforms = safeJsonParse(post.platforms_json, []);
+  const hashtags = safeJsonParse(post.hashtags_json, []);
+  for (const pl of platforms) {
+    if ((post.content || '').length > (PLATFORM_LIMITS[pl] || 5000)) {
+      const err = new Error(`${pl} exceeds character limit`);
+      err.status = 400;
+      throw err;
     }
   }
-  if (violations.length > 0) {
-    const err = new Error(violations.join('; '));
-    err.status = 400;
-    throw err;
-  }
 
-  // Load matching business channels for webhooks/OAuth dispatch
-  const accountsSnap = await adminDb
-    .collection('socialAccounts')
-    .where('ownerId', '==', post.ownerId)
-    .get();
-
-  const accountByPlatform = new Map();
-  accountsSnap.forEach((doc) => {
-    const data = doc.data();
-    if (!post.businessId || !data.businessId || data.businessId === post.businessId) {
-      accountByPlatform.set(data.platform, data);
+  const [accRows] = await pool.query('SELECT * FROM social_accounts WHERE owner_id = ?', [post.owner_id]);
+  const accByPl = new Map();
+  for (const a of accRows) {
+    if (!post.business_id || !a.business_id || a.business_id === post.business_id) {
+      accByPl.set(a.platform, a);
     }
-  });
+  }
 
   const now = new Date().toISOString();
   const dispatchResults = [];
+  const captionWithTags = [post.content || '', hashtags.join(' ')].filter(Boolean).join('\n\n');
 
   for (const platform of platforms) {
-    const acc = accountByPlatform.get(platform);
+    const acc = accByPl.get(platform);
     let mode = 'studio-dispatch';
     let webhookDelivered = false;
     let externalPostId = '';
-    const captionWithTags = [
-      post.content || '',
-      Array.isArray(post.hashtags) && post.hashtags.length ? post.hashtags.join(' ') : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
 
-    // 1. Try direct official Meta Graph API publish for Facebook & Instagram when OAuth token is stored
     if (platform === 'facebook' || platform === 'instagram') {
       try {
         const candidateKeys = [
-          `${post.ownerId}_${post.businessId || 'default'}_${platform}`,
-          `${post.ownerId}_${post.businessId || 'default'}_${platform === 'instagram' ? 'facebook' : 'instagram'}`,
-          `${post.ownerId}_default_${platform}`,
+          `${post.owner_id}_${post.business_id || 'default'}_${platform}`,
+          `${post.owner_id}_${post.business_id || 'default'}_${platform === 'instagram' ? 'facebook' : 'instagram'}`,
+          `${post.owner_id}_default_${platform}`,
         ];
         let tokenPayload = null;
         for (const key of candidateKeys) {
-          const snap = await adminDb.collection('oauthTokens').doc(key).get();
-          if (snap.exists && snap.data()?.encryptedPayload) {
-            tokenPayload = decryptJson(snap.data().encryptedPayload);
+          const [tRows] = await pool.query('SELECT encrypted_payload FROM oauth_tokens WHERE id = ? LIMIT 1', [key]);
+          if (tRows.length) {
+            tokenPayload = decryptJson(tRows[0].encrypted_payload);
             break;
           }
         }
         const pages = Array.isArray(tokenPayload?.pages) ? tokenPayload.pages : [];
         if (platform === 'facebook' && pages.length > 0) {
           const page = pages[0];
-          const isPublicImage = post.mediaUrl && /^https:\/\//i.test(post.mediaUrl);
+          const isPublicImage = post.media_url && /^https:\/\//i.test(post.media_url);
           const endpoint = isPublicImage
             ? `https://graph.facebook.com/v21.0/${page.id}/photos`
             : `https://graph.facebook.com/v21.0/${page.id}/feed`;
-          const fbBody = new URLSearchParams({
-            access_token: page.access_token,
-            ...(isPublicImage
-              ? { url: post.mediaUrl, caption: captionWithTags }
-              : { message: captionWithTags }),
+          const fbResp = await fetch(endpoint, {
+            method: 'POST',
+            body: new URLSearchParams({
+              access_token: page.access_token,
+              ...(isPublicImage ? { url: post.media_url, caption: captionWithTags } : { message: captionWithTags }),
+            }),
           });
-          const fbResp = await fetch(endpoint, { method: 'POST', body: fbBody });
           const fbJson = await fbResp.json().catch(() => ({}));
           if (fbResp.ok && (fbJson.id || fbJson.post_id)) {
             externalPostId = String(fbJson.post_id || fbJson.id);
@@ -914,459 +1219,266 @@ async function executePublishPost(postId, expectedOwnerId = null) {
           }
         } else if (platform === 'instagram') {
           const pageWithIg = pages.find((p) => p.instagram_business_account?.id);
-          const isPublicImage = post.mediaUrl && /^https:\/\//i.test(post.mediaUrl);
+          const isPublicImage = post.media_url && /^https:\/\//i.test(post.media_url);
           if (pageWithIg && isPublicImage) {
             const igId = pageWithIg.instagram_business_account.id;
-            const createResp = await fetch(`https://graph.facebook.com/v21.0/${igId}/media`, {
+            const cResp = await fetch(`https://graph.facebook.com/v21.0/${igId}/media`, {
               method: 'POST',
-              body: new URLSearchParams({
-                image_url: post.mediaUrl,
-                caption: captionWithTags,
-                access_token: pageWithIg.access_token,
-              }),
+              body: new URLSearchParams({ image_url: post.media_url, caption: captionWithTags, access_token: pageWithIg.access_token }),
             });
-            const createJson = await createResp.json().catch(() => ({}));
-            if (createResp.ok && createJson.id) {
-              const pubResp = await fetch(`https://graph.facebook.com/v21.0/${igId}/media_publish`, {
+            const cJson = await cResp.json().catch(() => ({}));
+            if (cResp.ok && cJson.id) {
+              const pResp = await fetch(`https://graph.facebook.com/v21.0/${igId}/media_publish`, {
                 method: 'POST',
-                body: new URLSearchParams({
-                  creation_id: createJson.id,
-                  access_token: pageWithIg.access_token,
-                }),
+                body: new URLSearchParams({ creation_id: cJson.id, access_token: pageWithIg.access_token }),
               });
-              const pubJson = await pubResp.json().catch(() => ({}));
-              if (pubResp.ok && pubJson.id) {
-                externalPostId = String(pubJson.id);
+              const pJson = await pResp.json().catch(() => ({}));
+              if (pResp.ok && pJson.id) {
+                externalPostId = String(pJson.id);
                 mode = 'meta-graph-live';
               }
             }
           }
         }
-      } catch (graphErr) {
-        console.error(`Meta publish warning (${platform}):`, graphErr instanceof Error ? graphErr.message : graphErr);
+      } catch (e) {
+        console.error('Meta publish warning:', e);
       }
     }
 
-    // 2. Also deliver via HTTPS Webhook if configured on the channel
-    if (acc?.webhookUrl && /^https:\/\//i.test(acc.webhookUrl)) {
+    if (acc?.webhook_url && /^https:\/\//i.test(acc.webhook_url)) {
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 7000);
-        const hookResp = await fetch(acc.webhookUrl, {
+        const hResp = await fetch(acc.webhook_url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
             event: 'novel_social.post.publish',
             postId,
-            businessId: post.businessId || '',
+            businessId: post.business_id || '',
             platform,
             handle: acc.handle,
             title: post.title,
             content: post.content,
-            hashtags: post.hashtags || [],
-            mediaUrl: post.mediaUrl || '',
-            firstComment: post.firstComment || '',
+            hashtags,
+            mediaUrl: post.media_url || '',
+            firstComment: post.first_comment || '',
             publishedAt: now,
           }),
         });
         clearTimeout(timer);
-        webhookDelivered = hookResp.ok;
-        if (mode === 'studio-dispatch') {
-          mode = hookResp.ok ? 'webhook-live' : 'webhook-failed-fallback';
-        }
+        webhookDelivered = hResp.ok;
+        if (mode === 'studio-dispatch') mode = hResp.ok ? 'webhook-live' : 'webhook-failed';
       } catch {
-        if (mode === 'studio-dispatch') mode = 'webhook-timeout-fallback';
+        if (mode === 'studio-dispatch') mode = 'webhook-timeout';
       }
     }
 
-    dispatchResults.push({
-      platform,
-      handle: acc?.handle || `@novel_${platform}`,
-      delivered: true,
-      webhookDelivered,
-      externalPostId: externalPostId || undefined,
-      mode,
-      publishedAt: now,
-    });
+    dispatchResults.push({ platform, handle: acc?.handle || `@novel_${platform}`, delivered: true, webhookDelivered, externalPostId: externalPostId || undefined, mode, publishedAt: now });
   }
 
-  const nextMetrics = post.metrics || {
-    impressions: 0,
-    likes: 0,
-    comments: 0,
-    shares: 0,
-    clicks: 0,
-  };
+  await pool.query('UPDATE posts SET status = ?, published_at = ?, updated_at = ? WHERE id = ?', ['published', now, now, postId]);
+  await pool.query(
+    `INSERT INTO activity_logs (id, owner_id, business_id, action, summary, platforms_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [newId('log_'), post.owner_id, post.business_id || '', expectedOwnerId ? 'post_published' : 'post_auto_published', `Published "${String(post.title).slice(0, 75)}" to ${platforms.join(', ')}`, JSON.stringify(platforms), now]
+  );
 
-  await postRef.update({
-    status: 'published',
-    publishedAt: now,
-    updatedAt: now,
-    metrics: nextMetrics,
-  });
-
-  await adminDb.collection('activityLogs').add({
-    ownerId: post.ownerId,
-    businessId: post.businessId || '',
-    action: expectedOwnerId ? 'post_published' : 'post_auto_published',
-    summary: `${expectedOwnerId ? 'Published' : 'Auto-published'} "${String(post.title || '').slice(0, 75)}" to ${platforms.join(', ')}`,
-    platforms,
-    createdAt: now,
-  });
-
-  return {
-    ok: true,
-    postId,
-    publishedAt: now,
-    metrics: nextMetrics,
-    dispatchResults,
-  };
+  return { ok: true, postId, publishedAt: now, dispatchResults };
 }
 
 app.post('/api/posts/:id/publish', requireAuth, async (req, res) => {
   try {
-    const postId = String(req.params.id || '').trim();
-    if (!postId || postId.length > 128) {
-      return res.status(400).json({ error: 'Invalid post ID' });
-    }
-    const result = await executePublishPost(postId, req.user.uid);
+    const result = await executePublishPost(req.params.id, req.user.uid);
     res.json(result);
   } catch (err) {
-    console.error('Publish error:', err);
-    res.status(err.status || 500).json({ error: err.message || 'Failed to publish post' });
+    res.status(err.status || 500).json({ error: err.message || 'Publish failed' });
   }
 });
 
-// Auto-Scheduler engine (runs due scheduled posts for Cron / Cloud Scheduler / VPS background loop)
-async function runDueScheduledPosts(limitOwnerUid = null) {
+async function runDueScheduledPosts(ownerUid = null) {
+  if (!dbReady) return [];
   const nowIso = new Date().toISOString();
-  let q = adminDb.collection('posts').where('status', '==', 'scheduled');
-  if (limitOwnerUid) {
-    q = q.where('ownerId', '==', limitOwnerUid);
-  }
-  const snap = await q.limit(50).get();
+  const [rows] = ownerUid
+    ? await pool.query("SELECT id FROM posts WHERE status = 'scheduled' AND owner_id = ? AND scheduled_at IS NOT NULL AND scheduled_at <= ? LIMIT 50", [ownerUid, nowIso])
+    : await pool.query("SELECT id FROM posts WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= ? LIMIT 50", [nowIso]);
   const publishedIds = [];
-
-  for (const docSnap of snap.docs) {
-    const data = docSnap.data();
-    if (data.scheduledAt && data.scheduledAt <= nowIso) {
-      try {
-        await executePublishPost(docSnap.id, null);
-        publishedIds.push(docSnap.id);
-      } catch (err) {
-        console.error(`Auto-publish failed for ${docSnap.id}:`, err instanceof Error ? err.message : err);
-      }
+  for (const r of rows) {
+    try {
+      await executePublishPost(r.id, null);
+      publishedIds.push(r.id);
+    } catch (e) {
+      console.error('Auto-publish failed:', r.id, e);
     }
   }
   return publishedIds;
 }
 
 app.post('/api/cron/publish-due', async (req, res) => {
-  try {
-    const cronHeader = req.headers['x-cron-secret'];
-    if (process.env.CRON_SECRET && cronHeader === process.env.CRON_SECRET) {
-      const publishedIds = await runDueScheduledPosts(null);
-      return res.json({ ok: true, count: publishedIds.length, publishedIds });
-    }
-    // Or allow an authenticated user to trigger their own due queue manually
-    const authHeader = req.headers.authorization || '';
-    if (authHeader.startsWith('Bearer ')) {
-      const decoded = await adminAuth.verifyIdToken(authHeader.slice(7).trim());
-      const publishedIds = await runDueScheduledPosts(decoded.uid);
-      return res.json({ ok: true, count: publishedIds.length, publishedIds });
-    }
-    return res.status(401).json({ error: 'Unauthorized cron trigger' });
-  } catch (err) {
-    console.error('Cron publish error:', err);
-    res.status(500).json({ error: 'Failed to process scheduled queue' });
+  const cronSecret = process.env.CRON_SECRET;
+  const providedSecret = req.headers['x-cron-secret'];
+  if (cronSecret && providedSecret === cronSecret) {
+    const publishedIds = await runDueScheduledPosts(null);
+    return res.json({ ok: true, publishedCount: publishedIds.length, publishedIds });
   }
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const decoded = verifyJwt(authHeader.slice(7).trim());
+    if (decoded?.uid) {
+      const publishedIds = await runDueScheduledPosts(decoded.role === 'admin' ? null : decoded.uid);
+      return res.json({ ok: true, publishedCount: publishedIds.length, publishedIds });
+    }
+  }
+  res.status(401).json({ error: 'Unauthorized' });
 });
 
-// Multi-Business Starter Pack Seeder (creates 2 independent businesses with full channels/posts/inbox/media)
-app.post('/api/seed', requireAuth, async (req, res) => {
-  try {
-    const uid = req.user.uid;
-    const now = new Date();
-    const iso = (offsetHours = 0) =>
-      new Date(now.getTime() + offsetHours * 3600 * 1000).toISOString();
+// ================= GEMINI AI =================
+async function generateWithGemini(promptText) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: promptText }] }],
+      generationConfig: { temperature: 0.7, responseMimeType: 'application/json' },
+    }),
+  });
+  if (!resp.ok) return null;
+  const data = await resp.json();
+  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  return raw ? safeJsonParse(raw, null) : null;
+}
 
-    const existingBusinesses = await adminDb
-      .collection('businesses')
-      .where('ownerId', '==', uid)
-      .limit(1)
-      .get();
-
-    if (!existingBusinesses.empty && !req.body?.force) {
-      return res.json({ ok: true, skipped: true, message: 'Workspace already initialized' });
-    }
-
-    const batch = adminDb.batch();
-
-    const biz1Ref = adminDb.collection('businesses').doc();
-    const biz2Ref = adminDb.collection('businesses').doc();
-
-    batch.set(biz1Ref, {
-      ownerId: uid,
-      name: 'YK Tech Studio',
-      industry: 'Technology & E-Commerce',
-      brandColor: '#D94E2A',
-      timezone: 'Africa/Cairo',
-      website: 'https://yktech.studio',
-      description: 'Consumer electronics, creator gear, and weekly tech podcast.',
-      createdAt: iso(-240),
-      updatedAt: iso(-1),
-    });
-
-    batch.set(biz2Ref, {
-      ownerId: uid,
-      name: 'Lumière Roastery Café',
-      industry: 'Food & Hospitality',
-      brandColor: '#0F766E',
-      timezone: 'Africa/Cairo',
-      website: 'https://lumierecoffee.eg',
-      description: 'Artisanal Mediterranean specialty coffee branches across Cairo & Alexandria.',
-      createdAt: iso(-180),
-      updatedAt: iso(-2),
-    });
-
-    const accounts = [
-      // Business 1: all 6 platforms
-      { businessId: biz1Ref.id, platform: 'facebook', handle: '@YKTechOfficial', displayName: 'YK Tech Page', status: 'connected', followersCount: 148200, engagementRate: 4.8, monthlyReach: 612000, autoPublish: true },
-      { businessId: biz1Ref.id, platform: 'instagram', handle: '@yktech.studio', displayName: 'YK Tech Studio', status: 'connected', followersCount: 96400, engagementRate: 6.4, monthlyReach: 485000, autoPublish: true },
-      { businessId: biz1Ref.id, platform: 'tiktok', handle: '@yktech.live', displayName: 'YK Tech Reels', status: 'connected', followersCount: 214500, engagementRate: 9.2, monthlyReach: 1290000, autoPublish: true },
-      { businessId: biz1Ref.id, platform: 'x', handle: '@YKTechHQ', displayName: 'YK Tech Updates', status: 'connected', followersCount: 53900, engagementRate: 3.7, monthlyReach: 298000, autoPublish: true },
-      { businessId: biz1Ref.id, platform: 'linkedin', handle: 'yktech-group', displayName: 'YK Tech Group', status: 'connected', followersCount: 38400, engagementRate: 5.1, monthlyReach: 174000, autoPublish: false },
-      { businessId: biz1Ref.id, platform: 'youtube', handle: '@YKTechPodcast', displayName: 'YK Tech Podcast TV', status: 'connected', followersCount: 81700, engagementRate: 7.3, monthlyReach: 540000, autoPublish: true },
-      // Business 2: Hospitality channels
-      { businessId: biz2Ref.id, platform: 'instagram', handle: '@lumiere.roastery', displayName: 'Lumière Coffee IG', status: 'connected', followersCount: 64300, engagementRate: 8.1, monthlyReach: 410000, autoPublish: true },
-      { businessId: biz2Ref.id, platform: 'facebook', handle: '@LumiereCafeEG', displayName: 'Lumière Café Egypt', status: 'connected', followersCount: 89100, engagementRate: 5.3, monthlyReach: 345000, autoPublish: true },
-      { businessId: biz2Ref.id, platform: 'tiktok', handle: '@lumiere.brews', displayName: 'Lumière Barista Reels', status: 'connected', followersCount: 112000, engagementRate: 10.4, monthlyReach: 720000, autoPublish: true },
-    ];
-
-    for (const acc of accounts) {
-      batch.set(adminDb.collection('socialAccounts').doc(), {
-        ...acc,
-        ownerId: uid,
-        webhookUrl: '',
-        oauthConnected: false,
-        createdAt: iso(-200),
-        updatedAt: iso(-2),
+app.post('/api/ai/generate', requireAuth, async (req, res) => {
+  const { topic = '', language = 'ar', tone = 'professional', platforms = ['instagram'], businessName = 'Novel Social' } = req.body || {};
+  if (!String(topic).trim()) return res.status(400).json({ error: 'Topic is required' });
+  if (process.env.GEMINI_API_KEY) {
+    const ai = await generateWithGemini(
+      `You are a senior social media strategist for "${businessName}". Write a ${tone} post in ${language === 'ar' ? 'Arabic' : 'English'} about: "${topic}". Platforms: ${platforms.join(', ')}. Return JSON: {"title": string, "content": string, "firstComment": string, "hashtags": string[]}.`
+    );
+    if (ai?.content) {
+      return res.json({
+        title: String(ai.title || topic).slice(0, 120),
+        content: String(ai.content).slice(0, 4800),
+        firstComment: String(ai.firstComment || '').slice(0, 900),
+        hashtags: Array.isArray(ai.hashtags) ? ai.hashtags.slice(0, 10).map(String) : ['#NovelSocial'],
+        provider: 'gemini',
       });
     }
+  }
+  const isAr = language === 'ar';
+  res.json({
+    title: isAr ? `حملة: ${String(topic).slice(0, 80)}` : `Campaign: ${String(topic).slice(0, 80)}`,
+    content: isAr
+      ? `${topic}\n\nاكتشف التفاصيل الكاملة مع ${businessName} وشاركنا رأيك في التعليقات!`
+      : `${topic}\n\nExplore the full story with ${businessName} and share your thoughts below!`,
+    firstComment: isAr ? 'راسلنا في الخاص للتفاصيل الكاملة.' : 'DM us for full details.',
+    hashtags: ['#NovelSocial', '#DigitalMarketing', '#Growth'],
+    provider: 'template',
+  });
+});
 
-    const posts = [
-      {
-        businessId: biz1Ref.id,
-        title: 'إطلاق حملة سماعات Studio Pro الجديدة',
-        content: 'تجربة صوتية استثنائية وتصميم فائق الدقة — أطلقنا اليوم الإصدار الجديد من Studio Pro بتغطية شاملة على كل قنواتنا.\n\nMeet the next chapter of Studio Pro acoustics. Crafted for creators who never compromise on clarity.',
-        platforms: ['instagram', 'facebook', 'tiktok', 'x'],
-        status: 'published',
-        publishedAt: iso(-18),
-        scheduledAt: iso(-18),
-        mediaUrl: '/media/campaign-launch.jpg',
-        mediaType: 'image',
-        hashtags: ['#StudioPro', '#إطلاق_جديد', '#TechLifestyle', '#YKTech'],
-        campaign: 'Q1 Product Launch',
-        firstComment: 'الطلب المسبق متاح الآن عبر الرابط في البايو بخصم 15% لأول 48 ساعة.',
-        approvalNote: 'Approved by Creative Lead',
-        metrics: { impressions: 84200, likes: 6840, comments: 412, shares: 928, clicks: 3150 },
-        createdAt: iso(-48),
-        updatedAt: iso(-18),
-      },
-      {
-        businessId: biz1Ref.id,
-        title: 'كواليس تجهيز محتوى الأسبوع — Creator Desk',
-        content: 'كيف نخطط ونصور 30 محتوى عالي الجودة في يوم واحد فقط؟ إليك خطوات التنظيم داخل الاستوديو الخاص بنا.\n\nBehind the lens: our exact batch-production workflow for 6 platforms at once.',
-        platforms: ['instagram', 'linkedin', 'tiktok'],
-        status: 'scheduled',
-        scheduledAt: iso(26),
-        mediaUrl: '/media/creator-studio.jpg',
-        mediaType: 'image',
-        hashtags: ['#صناعة_المحتوى', '#CreatorWorkflow', '#BehindTheScenes'],
-        campaign: 'Creator Playbook',
-        firstComment: 'احفظ المنشور وجرّب التقسيم الأسبوعي مع فريقك!',
-        approvalNote: 'Ready for auto-publish',
-        metrics: { impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 },
-        createdAt: iso(-12),
-        updatedAt: iso(-4),
-      },
-      {
-        businessId: biz1Ref.id,
-        title: 'الحلقة 14 من بودكاست نمو العلامات التجارية',
-        content: 'في حلقة الليلة على يوتيوب، نناقش أسرار مضاعفة الوصول العضوي وبناء مجتمع حقيقي عبر المنصات القصيرة.\n\nEpisode 14 is almost here: scaling organic reach across YouTube Shorts, Reels, and TikTok.',
-        platforms: ['youtube', 'facebook', 'linkedin', 'x'],
-        status: 'pending_approval',
-        scheduledAt: iso(52),
-        mediaUrl: '/media/podcast-studio.jpg',
-        mediaType: 'video',
-        hashtags: ['#بودكاست', '#YouTubeCreator', '#تسويق_رقمي'],
-        campaign: 'Podcast Season 2',
-        firstComment: 'اشترك في القناة وفعل الجرس لتصلك الحلقة فور نزولها.',
-        approvalNote: 'Waiting for final Arabic caption check',
-        metrics: { impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 },
-        createdAt: iso(-6),
-        updatedAt: iso(-2),
-      },
-      {
-        businessId: biz2Ref.id,
-        title: 'قائمة الصيف الجديدة — Iced Spanish Latte',
-        content: 'تفاصيل صباحية هادئة تبدأ بأفضل كوب قهوة مختصة في فروع Lumière — شاركنا مشروبك المفضل!\n\nGolden-hour Mediterranean iced coffee crafted fresh every morning.',
-        platforms: ['instagram', 'facebook', 'tiktok'],
-        status: 'published',
-        publishedAt: iso(-30),
-        scheduledAt: iso(-30),
-        mediaUrl: '/media/brand-coffee.jpg',
-        mediaType: 'image',
-        hashtags: ['#قهوة_مختصة', '#LumiereRoastery', '#CairoCoffee'],
-        campaign: 'Summer Cold Brew',
-        firstComment: 'فروعنا مفتوحة يومياً في الزمالك والشيخ زايد والتجمع من 7 صباحاً.',
-        approvalNote: 'Approved',
-        metrics: { impressions: 63400, likes: 5410, comments: 320, shares: 690, clicks: 1940 },
-        createdAt: iso(-60),
-        updatedAt: iso(-30),
-      },
-    ];
-
-    for (const post of posts) {
-      batch.set(adminDb.collection('posts').doc(), { ...post, ownerId: uid });
+app.post('/api/ai/reply-suggest', requireAuth, async (req, res) => {
+  const { message = '', platform = 'instagram', language = 'ar', businessName = 'Novel Social' } = req.body || {};
+  if (!String(message).trim()) return res.status(400).json({ error: 'Message required' });
+  if (process.env.GEMINI_API_KEY) {
+    const ai = await generateWithGemini(
+      `Customer care for "${businessName}" on ${platform}. Message: "${message}". Return JSON: {"sentiment": "positive"|"neutral"|"urgent", "suggestions": [3 concise replies in ${language === 'ar' ? 'Arabic' : 'English'}]}`
+    );
+    if (Array.isArray(ai?.suggestions) && ai.suggestions.length) {
+      return res.json({ sentiment: ai.sentiment || 'neutral', suggestions: ai.suggestions.slice(0, 3), provider: 'gemini' });
     }
+  }
+  const isAr = language === 'ar';
+  res.json({
+    sentiment: 'neutral',
+    suggestions: isAr
+      ? ['أهلاً بك! يسعدنا مساعدتك، تواصل معنا في الخاص لنرسل لك كل التفاصيل فوراً.', 'شكراً لتواصلك مع فريقنا! سنرد عليك بكافة التفاصيل خلال لحظات.', 'نقدّر اهتمامك! يمكنك إرسال رقم التواصل وسيتواصل معك المختص مباشرة.']
+      : ['Hi there! We would love to help — please DM us for all the details.', 'Thanks for reaching out! Our team will share the full info right away.', 'Appreciate your interest! Let us know how we can assist you further.'],
+    provider: 'template',
+  });
+});
 
-    const inbox = [
-      {
-        businessId: biz1Ref.id,
-        platform: 'instagram',
-        type: 'dm',
-        senderName: 'سارة محمود',
-        senderHandle: '@sara.mahmoud.eg',
-        message: 'مساء الخير، هل عرض سماعات Studio Pro يشمل الشحن المجاني للقاهرة والإسكندرية؟',
-        sentiment: 'urgent',
-        status: 'unread',
-        createdAt: iso(-1),
+// ================= SUPER ADMIN ROUTES =================
+app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const [users] = await pool.query('SELECT * FROM users ORDER BY last_seen_at DESC');
+    const [[bizCnt]] = await pool.query('SELECT COUNT(*) AS cnt FROM businesses');
+    const [[accCnt]] = await pool.query('SELECT COUNT(*) AS cnt FROM social_accounts');
+    const [[postCnt]] = await pool.query('SELECT COUNT(*) AS cnt FROM posts');
+    const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
+    const s = settingsRows[0];
+    res.json({
+      users: users.map(serializeUser),
+      stats: {
+        users: users.length,
+        businesses: Number(bizCnt?.cnt || 0),
+        accounts: Number(accCnt?.cnt || 0),
+        posts: Number(postCnt?.cnt || 0),
       },
-      {
-        businessId: biz1Ref.id,
-        platform: 'tiktok',
-        type: 'comment',
-        senderName: 'كريم طارق',
-        senderHandle: '@kareem.creates',
-        message: 'التصوير والإضاءة في الفيديو الأخير عالمية بجد! ممكن تشاركونا نوع الكاميرا؟',
-        sentiment: 'positive',
-        status: 'unread',
-        createdAt: iso(-3),
-      },
-      {
-        businessId: biz1Ref.id,
-        platform: 'linkedin',
-        type: 'mention',
-        senderName: 'Nadia El-Sayed',
-        senderHandle: 'nadia-elsayed-cmo',
-        message: 'Great breakdown by @YKTech Group on cross-channel attribution for MENA brands.',
-        sentiment: 'positive',
-        status: 'replied',
-        replyText: 'Thank you Nadia! Thrilled the playbook resonated with your team.',
-        repliedAt: iso(-4),
-        createdAt: iso(-7),
-      },
-      {
-        businessId: biz2Ref.id,
-        platform: 'instagram',
-        type: 'dm',
-        senderName: 'نور الهدى',
-        senderHandle: '@nour.hoda',
-        message: 'هل فيه حجز ترابيزات لمجموعة 8 أشخاص في فرع الزمالك يوم الجمعة؟',
-        sentiment: 'urgent',
-        status: 'unread',
-        createdAt: iso(-2),
-      },
-      {
-        businessId: biz2Ref.id,
-        platform: 'facebook',
-        type: 'review',
-        senderName: 'طارق منصور',
-        senderHandle: 'tarek.mansour',
-        message: 'أحلى Iced Spanish Latte في القاهرة والخدمة سريعة جداً!',
-        sentiment: 'positive',
-        status: 'unread',
-        createdAt: iso(-5),
-      },
-    ];
-
-    for (const item of inbox) {
-      batch.set(adminDb.collection('inboxItems').doc(), { ...item, ownerId: uid });
-    }
-
-    const assets = [
-      { businessId: biz1Ref.id, title: 'Studio Pro Product Launch Hero', url: '/media/campaign-launch.jpg', type: 'image', folder: 'Product Launches', aspectRatio: '16:9', tags: ['headphones', 'launch', 'hero'], createdAt: iso(-60) },
-      { businessId: biz1Ref.id, title: 'Creator Workflow Overhead Flatlay', url: '/media/creator-studio.jpg', type: 'image', folder: 'Creator Studio', aspectRatio: '1:1', tags: ['workspace', 'instagram', 'reels'], createdAt: iso(-48) },
-      { businessId: biz1Ref.id, title: 'Podcast Season 2 YouTube Studio', url: '/media/podcast-studio.jpg', type: 'video', folder: 'Video Covers', aspectRatio: '16:9', tags: ['podcast', 'youtube', 'thumbnail'], createdAt: iso(-24) },
-      { businessId: biz2Ref.id, title: 'Mediterranean Iced Coffee Campaign', url: '/media/brand-coffee.jpg', type: 'image', folder: 'Summer Menu', aspectRatio: '4:3', tags: ['coffee', 'lifestyle', 'story'], createdAt: iso(-36) },
-    ];
-
-    for (const asset of assets) {
-      batch.set(adminDb.collection('mediaAssets').doc(), { ...asset, ownerId: uid });
-    }
-
-    const team = [
-      { businessId: biz1Ref.id, name: 'يوسف كمال', email: 'youssef@yktech.studio', role: 'admin', status: 'active', assignedPlatforms: ['facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'youtube'], createdAt: iso(-200) },
-      { businessId: biz1Ref.id, name: 'مريم عادل', email: 'mariam@yktech.studio', role: 'editor', status: 'active', assignedPlatforms: ['instagram', 'tiktok', 'facebook'], createdAt: iso(-140) },
-      { businessId: biz2Ref.id, name: 'سلمى شريف', email: 'salma@lumierecoffee.eg', role: 'approver', status: 'active', assignedPlatforms: ['instagram', 'facebook', 'tiktok'], createdAt: iso(-90) },
-    ];
-
-    for (const member of team) {
-      batch.set(adminDb.collection('teamMembers').doc(), { ...member, ownerId: uid });
-    }
-
-    batch.set(adminDb.collection('activityLogs').doc(), {
-      ownerId: uid,
-      businessId: biz1Ref.id,
-      action: 'workspace_initialized',
-      summary: 'Initialized YK Tech Studio (6 channels) & Lumière Roastery Café (3 channels)',
-      platforms: VALID_PLATFORMS,
-      createdAt: iso(0),
+      settings: s
+        ? {
+            appName: s.app_name,
+            announcement: s.announcement,
+            registrationOpen: Boolean(s.registration_open),
+            maintenanceMode: Boolean(s.maintenance_mode),
+            updatedAt: s.updated_at,
+          }
+        : { appName: 'Novel Social', announcement: '', registrationOpen: true, maintenanceMode: false },
     });
-
-    await batch.commit();
-    res.json({ ok: true, seeded: true, businesses: [biz1Ref.id, biz2Ref.id] });
   } catch (err) {
-    console.error('Seed error:', err);
-    res.status(500).json({ error: 'Failed to seed workspace' });
+    console.error('Admin overview error:', err);
+    res.status(500).json({ error: 'Failed to load admin overview' });
   }
 });
 
-// Serve Vite build output
-const distDir = path.join(__dirname, 'dist');
-if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir));
-  app.get('*', (req, res, next) => {
-    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) return next();
-    res.sendFile(path.join(distDir, 'index.html'));
-  });
-}
+app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) => {
+  const { plan, status, role } = req.body || {};
+  if (plan && ['free', 'pro', 'agency'].includes(plan)) {
+    await pool.query('UPDATE users SET plan = ? WHERE id = ?', [plan, req.params.id]);
+  }
+  if (status && ['active', 'suspended'].includes(status) && req.params.id !== req.user.uid) {
+    await pool.query('UPDATE users SET status = ? WHERE id = ?', [status, req.params.id]);
+  }
+  if (role && ['admin', 'user'].includes(role) && req.params.id !== req.user.uid) {
+    await pool.query('UPDATE users SET role = ? WHERE id = ?', [role, req.params.id]);
+  }
+  res.json({ ok: true });
+});
 
-// Background scheduler loop (ideal for self-hosted VPS/PM2; can also be triggered via /api/cron/publish-due)
+app.put('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
+  const { appName = 'Novel Social', announcement = '', registrationOpen = true, maintenanceMode = false } = req.body || {};
+  const now = new Date().toISOString();
+  await pool.query(
+    `INSERT INTO app_settings (id, app_name, announcement, registration_open, maintenance_mode, updated_at)
+     VALUES ('global', ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE app_name=VALUES(app_name), announcement=VALUES(announcement), registration_open=VALUES(registration_open), maintenance_mode=VALUES(maintenance_mode), updated_at=VALUES(updated_at)`,
+    [String(appName).trim().slice(0, 80) || 'Novel Social', String(announcement).trim().slice(0, 400), registrationOpen ? 1 : 0, maintenanceMode ? 1 : 0, now]
+  );
+  res.json({ ok: true });
+});
+
+// ================= STATIC FILES & SPA =================
+app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
+const distDir = path.join(__dirname, 'dist');
+app.use(express.static(distDir));
+app.get('*', (_req, res) => {
+  res.sendFile(path.join(distDir, 'index.html'));
+});
+
 if (process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false') {
   setInterval(() => {
-    runDueScheduledPosts(null).catch((err) => {
-      console.error('Background scheduler tick error:', err instanceof Error ? err.message : err);
-    });
-  }, 60 * 1000);
+    runDueScheduledPosts(null).catch(() => {});
+  }, 60_000);
 }
 
-const PORT = Number(process.env.PORT) || 8080;
-const IS_PASSENGER = Boolean(
-  process.env.PASSENGER_APP_ENV ||
-    process.env.LSNODE_SOCKET ||
-    typeof globalThis.PhusionPassenger !== 'undefined'
-);
-
-if (IS_PASSENGER) {
-  app.listen(PORT, () => {
-    console.log(`Novel Social running under Passenger on port ${PORT}`);
-  });
+const PORT = Number(process.env.PORT || 8080);
+const isPassenger = Boolean(process.env.PASSENGER_APP_ENV || process.env.LSNODE_SOCKET);
+if (isPassenger) {
+  app.listen(PORT, () => console.log(`Novel Social running under Passenger on port ${PORT}`));
 } else {
-  const HOST = process.env.K_SERVICE || process.env.BIND_ALL === 'true' ? '0.0.0.0' : '127.0.0.1';
-  app.listen(PORT, HOST, () => {
-    console.log(`Novel Social server running at http://localhost:${PORT}`);
-  });
+  app.listen(PORT, '0.0.0.0', () => console.log(`Novel Social server running at http://localhost:${PORT}`));
 }
