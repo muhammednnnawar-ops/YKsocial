@@ -31,7 +31,7 @@ jobs:
 
       - name: Build web assets for Android
         env:
-          VITE_API_BASE_URL: ${{ vars.API_BASE_URL || 'https://yksocial-432698209196.europe-west2.run.app' }}
+          VITE_API_BASE_URL: ${{ vars.API_BASE_URL || 'https://social.novelallin.com' }}
         run: npm run build
 
       - name: Sync Capacitor Android project
@@ -46,23 +46,23 @@ jobs:
       - name: Prepare downloadable APK
         run: |
           mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/YKsocial.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/NovelSocial.apk
 
       - name: Upload APK build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: YKsocial-Android-APK
-          path: release-apk/YKsocial.apk
+          name: NovelSocial-Android-APK
+          path: release-apk/NovelSocial.apk
           retention-days: 30
 
       - name: Publish APK to GitHub Release (latest-apk)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: YKsocial Android APK (Latest)
+          name: Novel Social Android APK (Latest)
           body: |
-            Automated Android APK build for **YKsocial** (Multi-Business Bilingual Social Media Studio).
-            Download `YKsocial.apk` below and install it on your Android device (enable "Install from unknown sources" if prompted).
-            You can point the app to your own VPS server anytime from **Channels & OAuth -> Custom Server URL**.
-          files: release-apk/YKsocial.apk
+            Automated Android APK build for **Novel Social** (Multi-Business Bilingual Social Media Studio).
+            Download `NovelSocial.apk` below and install it on your Android device (enable "Install from unknown sources" if prompted).
+            You can point the app to your own server anytime from **Channels & OAuth -> Custom Server URL**.
+          files: release-apk/NovelSocial.apk
           make_latest: true

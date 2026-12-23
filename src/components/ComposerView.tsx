@@ -629,7 +629,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   {activeAccount?.displayName || 'Novel Social'}
                 </div>
                 <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                  {activeAccount?.handle || `@yksocial_${previewPlatform}`} ·{' '}
+                  {activeAccount?.handle || `@novel_${previewPlatform}`} ·{' '}
                   {lang === 'ar' ? 'الآن' : 'Just now'}
                 </div>
               </div>

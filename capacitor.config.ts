@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.yksocial.studio',
+  appId: 'com.novelallin.social',
   appName: 'Novel Social',
   webDir: 'dist',
   android: {

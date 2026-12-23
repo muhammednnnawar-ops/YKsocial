@@ -32,7 +32,7 @@ interface LandingPageProps {
 }
 
 const APK_DOWNLOAD_URL =
-  'https://github.com/muhammednnnawar-ops/YKsocial/releases/download/latest-apk/YKsocial.apk';
+  'https://github.com/muhammednnnawar-ops/YKsocial/releases/download/latest-apk/NovelSocial.apk';
 
 export const LandingPage: React.FC<LandingPageProps> = ({
   lang,

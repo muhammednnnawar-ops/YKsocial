@@ -4,8 +4,8 @@ import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import type { ThemeMode } from '../types/social';
 
-const CUSTOM_SERVER_KEY = 'yksocial_api_base_url';
-const DEFAULT_NATIVE_API_URL = 'https://yksocial-432698209196.europe-west2.run.app';
+const CUSTOM_SERVER_KEY = 'novel_social_api_base_url';
+const DEFAULT_NATIVE_API_URL = 'https://social.novelallin.com';
 
 export function isNativeAndroid(): boolean {
   try {

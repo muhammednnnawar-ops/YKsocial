@@ -476,7 +476,7 @@ export const App: React.FC = () => {
           status: 'scheduled',
           scheduledAt: tomorrow,
           mediaType: 'none',
-          hashtags: ['#YKsocial', '#Marketing', '#Launch'],
+          hashtags: ['#NovelSocial', '#Marketing', '#Launch'],
           campaign: 'Q4 Launch',
           metrics: { impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 },
           createdAt: now,

@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">YKsocial</string>
-    <string name="title_activity_main">YKsocial</string>
+    <string name="app_name">Novel Social</string>
+    <string name="title_activity_main">Novel Social</string>
     <string name="package_name">com.yksocial.studio</string>
     <string name="custom_url_scheme">com.yksocial.studio</string>
 </resources>

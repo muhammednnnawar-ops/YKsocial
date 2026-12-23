@@ -225,7 +225,7 @@ app.all('/__/auth/*', async (req, res) => {
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
-    service: 'yksocial',
+    service: 'novel-social',
     geminiEnabled: Boolean(process.env.GEMINI_API_KEY),
     schedulerActive: process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false',
     timestamp: new Date().toISOString(),
@@ -731,7 +731,7 @@ Return strict JSON with keys: {"title": string (<=120 chars), "content": string 
             title: String(ai.title || topic).slice(0, 120),
             content: String(ai.content).slice(0, 4800),
             firstComment: String(ai.firstComment || '').slice(0, 900),
-            hashtags: Array.isArray(ai.hashtags) ? ai.hashtags.slice(0, 10).map(String) : ['#YKsocial'],
+            hashtags: Array.isArray(ai.hashtags) ? ai.hashtags.slice(0, 10).map(String) : ['#NovelSocial'],
             provider: 'gemini',
           };
         }
@@ -1362,11 +1362,11 @@ const IS_PASSENGER = Boolean(
 
 if (IS_PASSENGER) {
   app.listen(PORT, () => {
-    console.log(`YKsocial running under Passenger on port ${PORT}`);
+    console.log(`Novel Social running under Passenger on port ${PORT}`);
   });
 } else {
   const HOST = process.env.K_SERVICE || process.env.BIND_ALL === 'true' ? '0.0.0.0' : '127.0.0.1';
   app.listen(PORT, HOST, () => {
-    console.log(`YKsocial server running at http://localhost:${PORT}`);
+    console.log(`Novel Social server running at http://localhost:${PORT}`);
   });
 }
