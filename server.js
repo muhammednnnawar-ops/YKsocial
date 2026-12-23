@@ -7,6 +7,29 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Load .env file if present (for HostArmada / self-hosted servers) without overriding platform env vars
+const envFilePath = path.join(__dirname, '.env');
+if (fs.existsSync(envFilePath)) {
+  for (const rawLine of fs.readFileSync(envFilePath, 'utf8').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (!(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
+}
+
 const configPath = path.join(__dirname, 'firebase-applet-config.json');
 const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
@@ -1145,8 +1168,19 @@ if (process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false') {
 }
 
 const PORT = Number(process.env.PORT) || 8080;
-const HOST = process.env.K_SERVICE || process.env.BIND_ALL === 'true' ? '0.0.0.0' : '127.0.0.1';
+const IS_PASSENGER = Boolean(
+  process.env.PASSENGER_APP_ENV ||
+    process.env.LSNODE_SOCKET ||
+    typeof globalThis.PhusionPassenger !== 'undefined'
+);
 
-app.listen(PORT, HOST, () => {
-  console.log(`YKsocial server running at http://localhost:${PORT}`);
-});
+if (IS_PASSENGER) {
+  app.listen(PORT, () => {
+    console.log(`YKsocial running under Passenger on port ${PORT}`);
+  });
+} else {
+  const HOST = process.env.K_SERVICE || process.env.BIND_ALL === 'true' ? '0.0.0.0' : '127.0.0.1';
+  app.listen(PORT, HOST, () => {
+    console.log(`YKsocial server running at http://localhost:${PORT}`);
+  });
+}

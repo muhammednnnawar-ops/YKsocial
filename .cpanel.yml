@@ -1,0 +1,7 @@
+---
+deployment:
+  tasks:
+    - export DEPLOYPATH=/home/$USER/yksocial
+    - /bin/mkdir -p $DEPLOYPATH/tmp $DEPLOYPATH/uploads
+    - /bin/cp -R server.js app.cjs package.json firebase-applet-config.json public $DEPLOYPATH/
+    - /bin/touch $DEPLOYPATH/tmp/restart.txt

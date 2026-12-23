@@ -1,0 +1,68 @@
+name: Deploy to HostArmada Speed Reaper (cPanel)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy-hostarmada:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.HOSTARMADA_HOST != '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies and build web bundle
+        run: |
+          npm install
+          npm run build
+
+      - name: Configure SSH key for HostArmada
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "${{ secrets.HOSTARMADA_SSH_KEY }}" > ~/.ssh/hostarmada_key
+          chmod 600 ~/.ssh/hostarmada_key
+
+      - name: Upload built app to HostArmada (SSH port 19199)
+        env:
+          SSH_HOST: ${{ secrets.HOSTARMADA_HOST }}
+          SSH_USER: ${{ secrets.HOSTARMADA_USER }}
+          SSH_PORT: ${{ secrets.HOSTARMADA_SSH_PORT || '19199' }}
+          APP_DIR: ${{ secrets.HOSTARMADA_APP_DIR || 'yksocial' }}
+        run: |
+          ssh -i ~/.ssh/hostarmada_key -p "${SSH_PORT}" -o StrictHostKeyChecking=no "${SSH_USER}@${SSH_HOST}" "mkdir -p ~/${APP_DIR}/tmp ~/${APP_DIR}/uploads"
+          rsync -avz --delete \
+            --exclude='.env' \
+            --exclude='service-account.json' \
+            --exclude='uploads/' \
+            --exclude='node_modules/' \
+            --exclude='tmp/' \
+            -e "ssh -i ~/.ssh/hostarmada_key -p ${SSH_PORT} -o StrictHostKeyChecking=no" \
+            dist/ public/ server.js app.cjs package.json firebase-applet-config.json \
+            "${SSH_USER}@${SSH_HOST}:~/${APP_DIR}/"
+
+      - name: Install runtime deps and restart HostArmada Node.js App
+        env:
+          SSH_HOST: ${{ secrets.HOSTARMADA_HOST }}
+          SSH_USER: ${{ secrets.HOSTARMADA_USER }}
+          SSH_PORT: ${{ secrets.HOSTARMADA_SSH_PORT || '19199' }}
+          APP_DIR: ${{ secrets.HOSTARMADA_APP_DIR || 'yksocial' }}
+        run: |
+          ssh -i ~/.ssh/hostarmada_key -p "${SSH_PORT}" -o StrictHostKeyChecking=no "${SSH_USER}@${SSH_HOST}" "
+            set -e
+            cd ~/${APP_DIR}
+            ACTIVATE_SCRIPT=\$(ls -1d ~/nodevenv/${APP_DIR}/*/bin/activate 2>/dev/null | tail -n 1 || true)
+            if [ -n \"\${ACTIVATE_SCRIPT}\" ]; then
+              source \"\${ACTIVATE_SCRIPT}\"
+            fi
+            npm install --omit=dev --no-audit --no-fund
+            mkdir -p tmp
+            touch tmp/restart.txt
+          "
