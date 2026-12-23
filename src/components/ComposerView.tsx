@@ -1,0 +1,761 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Calendar,
+  Check,
+  Clock,
+  Heart,
+  Image as ImageIcon,
+  MessageCircle,
+  Send,
+  Share2,
+  ShieldCheck,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import type { TranslationBundle } from '../i18n/translations';
+import {
+  PLATFORM_LIST,
+  PLATFORMS,
+  type Language,
+  type MediaAsset,
+  type PlatformId,
+  type SocialAccount,
+  type SocialPost,
+} from '../types/social';
+import { PlatformBadge, PlatformIcon } from './PlatformBadge';
+
+interface ComposerViewProps {
+  t: TranslationBundle;
+  lang: Language;
+  accounts: SocialAccount[];
+  mediaAssets: MediaAsset[];
+  initialMediaUrl?: string;
+  initialScheduledDate?: string;
+  editingPost?: SocialPost | null;
+  onClearEditing: () => void;
+  onSavePost: (
+    payload: {
+      id?: string;
+      title: string;
+      content: string;
+      platforms: PlatformId[];
+      status: SocialPost['status'];
+      scheduledAt?: string;
+      mediaUrl?: string;
+      mediaType: SocialPost['mediaType'];
+      hashtags: string[];
+      campaign?: string;
+      firstComment?: string;
+    },
+    publishImmediately: boolean
+  ) => Promise<void>;
+  onGenerateAI: (input: {
+    topic: string;
+    tone: string;
+    language: string;
+    platforms: PlatformId[];
+  }) => Promise<{
+    title: string;
+    content: string;
+    firstComment: string;
+    hashtags: string[];
+  } | null>;
+}
+
+function toLocalDateTimeInput(iso?: string): string {
+  const date = iso ? new Date(iso) : new Date(Date.now() + 2 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+export const ComposerView: React.FC<ComposerViewProps> = ({
+  t,
+  lang,
+  accounts,
+  mediaAssets,
+  initialMediaUrl,
+  initialScheduledDate,
+  editingPost,
+  onClearEditing,
+  onSavePost,
+  onGenerateAI,
+}) => {
+  const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>([
+    'instagram',
+    'facebook',
+    'tiktok',
+  ]);
+  const [previewPlatform, setPreviewPlatform] = useState<PlatformId>('instagram');
+  const [title, setTitle] = useState('');
+  const [content, setContent] = useState('');
+  const [hashtagsText, setHashtagsText] = useState('#YKsocial #تسويق_رقمي');
+  const [campaign, setCampaign] = useState('');
+  const [firstComment, setFirstComment] = useState('');
+  const [mediaUrl, setMediaUrl] = useState('');
+  const [mediaType, setMediaType] = useState<SocialPost['mediaType']>('none');
+  const [scheduleInput, setScheduleInput] = useState(toLocalDateTimeInput());
+  const [saving, setSaving] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  // AI Studio State
+  const [aiTopic, setAiTopic] = useState('');
+  const [aiTone, setAiTone] = useState<'engaging' | 'professional' | 'promotional' | 'educational' | 'viral'>('engaging');
+  const [aiLang, setAiLang] = useState<'ar' | 'en' | 'bilingual'>(lang === 'ar' ? 'ar' : 'en');
+  const [aiBusy, setAiBusy] = useState(false);
+
+  useEffect(() => {
+    if (editingPost) {
+      setTitle(editingPost.title);
+      setContent(editingPost.content);
+      setSelectedPlatforms(editingPost.platforms.length ? editingPost.platforms : ['instagram']);
+      setPreviewPlatform(editingPost.platforms[0] || 'instagram');
+      setHashtagsText((editingPost.hashtags || []).join(' '));
+      setCampaign(editingPost.campaign || '');
+      setFirstComment(editingPost.firstComment || '');
+      setMediaUrl(editingPost.mediaUrl || '');
+      setMediaType(editingPost.mediaType || 'none');
+      if (editingPost.scheduledAt) {
+        setScheduleInput(toLocalDateTimeInput(editingPost.scheduledAt));
+      }
+    }
+  }, [editingPost]);
+
+  useEffect(() => {
+    if (initialMediaUrl) {
+      setMediaUrl(initialMediaUrl);
+      setMediaType('image');
+    }
+  }, [initialMediaUrl]);
+
+  useEffect(() => {
+    if (initialScheduledDate) {
+      setScheduleInput(`${initialScheduledDate}T19:30`);
+    }
+  }, [initialScheduledDate]);
+
+  const togglePlatform = (pid: PlatformId) => {
+    setSelectedPlatforms((prev) => {
+      const next = prev.includes(pid) ? prev.filter((p) => p !== pid) : [...prev, pid];
+      if (next.length && !next.includes(previewPlatform)) {
+        setPreviewPlatform(next[0]);
+      }
+      return next;
+    });
+  };
+
+  const fullCaptionPreview = [content.trim(), hashtagsText.trim()].filter(Boolean).join('\n\n');
+
+  const violations = selectedPlatforms.filter(
+    (pid) => content.length > PLATFORMS[pid].charLimit
+  );
+
+  const handleGenerate = async () => {
+    if (!aiTopic.trim()) return;
+    setAiBusy(true);
+    try {
+      const result = await onGenerateAI({
+        topic: aiTopic.trim(),
+        tone: aiTone,
+        language: aiLang,
+        platforms: selectedPlatforms.length ? selectedPlatforms : ['instagram', 'facebook'],
+      });
+      if (result) {
+        setTitle(result.title);
+        setContent(result.content);
+        setFirstComment(result.firstComment);
+        setHashtagsText(result.hashtags.join(' '));
+      }
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleSubmit = async (
+    targetStatus: SocialPost['status'],
+    publishImmediately = false
+  ) => {
+    setValidationError(null);
+    if (selectedPlatforms.length === 0) {
+      setValidationError(t.composer.validationNeedPlatform);
+      return;
+    }
+    if (!title.trim() || !content.trim()) {
+      setValidationError(t.composer.validationNeedContent);
+      return;
+    }
+    if (violations.length > 0 && publishImmediately) {
+      setValidationError(
+        `${t.composer.charLimitExceeded} (${violations.map((v) => PLATFORMS[v].nameEn).join(', ')})`
+      );
+      return;
+    }
+
+    const hashtags = hashtagsText
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 30)
+      .map((h) => (h.startsWith('#') ? h : `#${h}`));
+
+    setSaving(true);
+    try {
+      await onSavePost(
+        {
+          id: editingPost?.id,
+          title: title.trim().slice(0, 160),
+          content: content.trim().slice(0, 5000),
+          platforms: selectedPlatforms,
+          status: targetStatus,
+          scheduledAt:
+            targetStatus === 'scheduled' || targetStatus === 'pending_approval'
+              ? new Date(scheduleInput).toISOString()
+              : undefined,
+          mediaUrl: mediaUrl.trim() || undefined,
+          mediaType: mediaUrl.trim() ? (mediaType === 'none' ? 'image' : mediaType) : 'none',
+          hashtags,
+          campaign: campaign.trim().slice(0, 100) || undefined,
+          firstComment: firstComment.trim().slice(0, 1000) || undefined,
+        },
+        publishImmediately
+      );
+      if (!editingPost) {
+        setTitle('');
+        setContent('');
+        setFirstComment('');
+        setCampaign('');
+      }
+      onClearEditing();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const applyPresetOffset = (hoursFromNow: number) => {
+    setScheduleInput(toLocalDateTimeInput(new Date(Date.now() + hoursFromNow * 3600 * 1000).toISOString()));
+  };
+
+  const activeAccount = accounts.find((a) => a.platform === previewPlatform);
+
+  return (
+    <>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{t.composer.title}</h1>
+          <p className="page-subtitle">{t.composer.subtitle}</p>
+        </div>
+        {editingPost ? (
+          <button className="btn btn-secondary btn-sm" onClick={onClearEditing}>
+            {t.actions.cancel}
+          </button>
+        ) : null}
+      </div>
+
+      {validationError ? (
+        <div role="alert" className="banner banner-warning">
+          <strong style={{ fontSize: 13.5 }}>{validationError}</strong>
+        </div>
+      ) : null}
+
+      <div className="grid-composer">
+        {/* Left: Composer Controls */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* AI Copy Studio Card */}
+          <section className="card card-pad" style={{ background: 'var(--bg-surface)' }}>
+            <div className="card-header" style={{ marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Sparkles size={17} style={{ color: 'var(--accent)' }} />
+                <h2 className="card-title">{t.composer.aiStudio}</h2>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <input
+                id="ai-topic-input"
+                className="input"
+                value={aiTopic}
+                onChange={(e) => setAiTopic(e.target.value)}
+                placeholder={t.composer.aiTopicPlaceholder}
+                maxLength={240}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                <select
+                  id="ai-tone-select"
+                  className="select"
+                  value={aiTone}
+                  onChange={(e) => setAiTone(e.target.value as typeof aiTone)}
+                  aria-label={t.composer.aiTone}
+                >
+                  <option value="engaging">{t.composer.tones.engaging}</option>
+                  <option value="professional">{t.composer.tones.professional}</option>
+                  <option value="promotional">{t.composer.tones.promotional}</option>
+                  <option value="educational">{t.composer.tones.educational}</option>
+                  <option value="viral">{t.composer.tones.viral}</option>
+                </select>
+                <select
+                  id="ai-lang-select"
+                  className="select"
+                  value={aiLang}
+                  onChange={(e) => setAiLang(e.target.value as typeof aiLang)}
+                  aria-label={t.composer.aiLang}
+                >
+                  <option value="ar">{t.composer.langs.ar}</option>
+                  <option value="en">{t.composer.langs.en}</option>
+                  <option value="bilingual">{t.composer.langs.bilingual}</option>
+                </select>
+                <button
+                  id="ai-generate-btn"
+                  className="btn btn-primary"
+                  disabled={aiBusy || aiTopic.trim().length < 2}
+                  onClick={handleGenerate}
+                >
+                  <Wand2 size={15} />
+                  {aiBusy ? '...' : t.actions.generateAI}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Main Post Editor */}
+          <section className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="field">
+              <span className="field-label">{t.composer.selectPlatforms}</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {PLATFORM_LIST.map((pl) => {
+                  const active = selectedPlatforms.includes(pl.id);
+                  return (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      id={`composer-platform-${pl.id}`}
+                      className={`chip chip-btn ${active ? 'selected' : ''}`}
+                      onClick={() => togglePlatform(pl.id)}
+                    >
+                      <PlatformIcon platform={pl.id} size={14} />
+                      <span>{lang === 'ar' ? pl.nameAr : pl.nameEn}</span>
+                      {active ? <Check size={12} /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <label className="field">
+                <span className="field-label">{t.composer.postTitle}</span>
+                <input
+                  id="composer-title-input"
+                  className="input"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={t.composer.postTitlePlaceholder}
+                  maxLength={160}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">{t.composer.campaign}</span>
+                <input
+                  id="composer-campaign-input"
+                  className="input"
+                  value={campaign}
+                  onChange={(e) => setCampaign(e.target.value)}
+                  placeholder={t.composer.campaignPlaceholder}
+                  maxLength={100}
+                />
+              </label>
+            </div>
+
+            <label className="field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="field-label">{t.composer.caption}</span>
+                <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {content.length} chars
+                </span>
+              </div>
+              <textarea
+                id="composer-caption-textarea"
+                className="textarea"
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                placeholder={t.composer.captionPlaceholder}
+                maxLength={5000}
+              />
+            </label>
+
+            {/* Per-platform Character Limit Validators */}
+            {selectedPlatforms.length > 0 ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {selectedPlatforms.map((pid) => {
+                  const limit = PLATFORMS[pid].charLimit;
+                  const exceeded = content.length > limit;
+                  return (
+                    <span
+                      key={pid}
+                      className={`status-pill ${exceeded ? 'status-failed' : 'status-connected'}`}
+                    >
+                      {PLATFORMS[pid].shortLabel}: {content.length}/{limit}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="grid-2">
+              <label className="field">
+                <span className="field-label">{t.composer.hashtags}</span>
+                <input
+                  id="composer-hashtags-input"
+                  className="input"
+                  value={hashtagsText}
+                  onChange={(e) => setHashtagsText(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">{t.composer.firstComment}</span>
+                <input
+                  id="composer-first-comment-input"
+                  className="input"
+                  value={firstComment}
+                  onChange={(e) => setFirstComment(e.target.value)}
+                  placeholder={t.composer.firstCommentPlaceholder}
+                  maxLength={1000}
+                />
+              </label>
+            </div>
+
+            {/* Media Picker */}
+            <div className="field">
+              <span className="field-label">{t.composer.mediaSection}</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  id="composer-media-url"
+                  className="input"
+                  value={mediaUrl}
+                  onChange={(e) => {
+                    setMediaUrl(e.target.value);
+                    if (e.target.value && mediaType === 'none') setMediaType('image');
+                  }}
+                  placeholder={t.composer.mediaUrlPlaceholder}
+                  maxLength={500}
+                />
+                <select
+                  className="select"
+                  style={{ width: 130, flexShrink: 0 }}
+                  value={mediaType}
+                  onChange={(e) => setMediaType(e.target.value as SocialPost['mediaType'])}
+                >
+                  <option value="none">—</option>
+                  <option value="image">{t.media.image}</option>
+                  <option value="video">{t.media.video}</option>
+                  <option value="carousel">Carousel</option>
+                </select>
+              </div>
+              {mediaAssets.length > 0 ? (
+                <div style={{ marginTop: 6 }}>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
+                    {t.composer.pickFromLibrary}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
+                    {mediaAssets.map((asset) => {
+                      const active = mediaUrl === asset.url;
+                      return (
+                        <button
+                          key={asset.id}
+                          type="button"
+                          onClick={() => {
+                            setMediaUrl(asset.url);
+                            setMediaType(asset.type);
+                          }}
+                          style={{
+                            border: active ? '2px solid var(--accent)' : '1px solid var(--border-hairline)',
+                            borderRadius: 8,
+                            padding: 0,
+                            overflow: 'hidden',
+                            width: 82,
+                            height: 54,
+                            flexShrink: 0,
+                            cursor: 'pointer',
+                            background: 'var(--bg-subtle)',
+                          }}
+                          title={asset.title}
+                        >
+                          <img
+                            src={asset.url}
+                            alt={asset.title}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {/* Schedule & Best Time Presets */}
+            <div className="field">
+              <span className="field-label">{t.composer.scheduleTime}</span>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  id="composer-schedule-input"
+                  type="datetime-local"
+                  className="input"
+                  style={{ maxWidth: 250 }}
+                  value={scheduleInput}
+                  onChange={(e) => setScheduleInput(e.target.value)}
+                />
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => applyPresetOffset(4)}
+                  >
+                    <Clock size={13} /> {lang === 'ar' ? 'اليوم مساءً' : 'Tonight Peak'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => applyPresetOffset(24)}
+                  >
+                    <Clock size={13} /> {lang === 'ar' ? 'غداً' : 'Tomorrow'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => applyPresetOffset(72)}
+                  >
+                    <Clock size={13} /> +3d
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Action Bar */}
+            <div
+              style={{
+                display: 'flex',
+                gap: 8,
+                flexWrap: 'wrap',
+                paddingTop: 12,
+                borderTop: '1px solid var(--border-hairline)',
+              }}
+            >
+              <button
+                id="composer-publish-now-btn"
+                className="btn btn-primary"
+                disabled={saving}
+                onClick={() => handleSubmit('published', true)}
+              >
+                <Send size={15} />
+                {t.actions.publishNow}
+              </button>
+              <button
+                id="composer-schedule-btn"
+                className="btn btn-emerald"
+                disabled={saving}
+                onClick={() => handleSubmit('scheduled', false)}
+              >
+                <Calendar size={15} />
+                {t.actions.schedulePost}
+              </button>
+              <button
+                id="composer-approval-btn"
+                className="btn btn-secondary"
+                disabled={saving}
+                onClick={() => handleSubmit('pending_approval', false)}
+              >
+                <ShieldCheck size={15} />
+                {t.actions.submitApproval}
+              </button>
+              <button
+                id="composer-draft-btn"
+                className="btn btn-subtle"
+                disabled={saving}
+                onClick={() => handleSubmit('draft', false)}
+              >
+                {t.actions.saveDraft}
+              </button>
+            </div>
+          </section>
+        </div>
+
+        {/* Right: Live Interactive Platform Preview */}
+        <aside className="card card-pad" style={{ position: 'sticky', top: 82 }}>
+          <div className="card-header" style={{ marginBottom: 12 }}>
+            <h2 className="card-title">{t.composer.livePreview}</h2>
+            <PlatformBadge platform={previewPlatform} lang={lang} />
+          </div>
+
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+            {(selectedPlatforms.length ? selectedPlatforms : PLATFORM_LIST.map((p) => p.id)).map((pid) => (
+              <button
+                key={pid}
+                type="button"
+                className={`chip chip-btn ${previewPlatform === pid ? 'selected' : ''}`}
+                onClick={() => setPreviewPlatform(pid)}
+              >
+                <PlatformIcon platform={pid} size={13} />
+                <span>{PLATFORMS[pid].shortLabel}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Realistic Social Card */}
+          <div
+            style={{
+              border: '1px solid var(--border-strong)',
+              borderRadius: 14,
+              overflow: 'hidden',
+              background: 'var(--bg-canvas)',
+            }}
+          >
+            <div style={{ padding: '12px 14px', display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: '50%',
+                  background: PLATFORMS[previewPlatform].softBg,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <PlatformIcon platform={previewPlatform} size={18} />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                  {activeAccount?.displayName || 'YKsocial Official'}
+                </div>
+                <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  {activeAccount?.handle || `@yksocial_${previewPlatform}`} ·{' '}
+                  {lang === 'ar' ? 'الآن' : 'Just now'}
+                </div>
+              </div>
+            </div>
+
+            {mediaUrl ? (
+              <div style={{ position: 'relative', background: '#0f1115' }}>
+                <img
+                  src={mediaUrl}
+                  alt={title || 'Preview'}
+                  style={{ width: '100%', maxHeight: 280, objectFit: 'cover', display: 'block' }}
+                />
+                {mediaType === 'video' ? (
+                  <span
+                    className="status-pill"
+                    style={{
+                      position: 'absolute',
+                      bottom: 10,
+                      insetInlineStart: 10,
+                      background: 'rgba(0,0,0,0.72)',
+                      color: '#fff',
+                    }}
+                  >
+                    VIDEO / REEL
+                  </span>
+                ) : null}
+              </div>
+            ) : (
+              <div
+                style={{
+                  height: 150,
+                  background: 'var(--bg-subtle)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  color: 'var(--text-muted)',
+                  fontSize: 12.5,
+                }}
+              >
+                <ImageIcon size={24} />
+                <span>{t.composer.mediaSection}</span>
+              </div>
+            )}
+
+            <div style={{ padding: '14px' }}>
+              <div
+                style={{
+                  fontSize: 13.5,
+                  lineHeight: 1.6,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                }}
+              >
+                {fullCaptionPreview ||
+                  (lang === 'ar'
+                    ? 'سيظهر نص المنشور والهاشتاجات هنا مباشرة أثناء الكتابة...'
+                    : 'Your post caption and hashtags preview live as you type...')}
+              </div>
+
+              {firstComment.trim() ? (
+                <div
+                  style={{
+                    marginTop: 12,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-hairline)',
+                    fontSize: 12,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {lang === 'ar' ? 'أول تعليق:' : 'First comment:'}
+                  </strong>{' '}
+                  {firstComment}
+                </div>
+              ) : null}
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginTop: 14,
+                  paddingTop: 10,
+                  borderTop: '1px solid var(--border-hairline)',
+                  color: 'var(--text-muted)',
+                  fontSize: 12,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Heart size={14} /> 1.4K
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <MessageCircle size={14} /> 128
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Share2 size={14} /> 245
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              marginTop: 12,
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bg-subtle)',
+              fontSize: 12,
+              color: 'var(--text-secondary)',
+              display: 'flex',
+              justifyContent: 'space-between',
+            }}
+          >
+            <span>{t.composer.bestTimes}</span>
+            <strong>
+              {lang === 'ar'
+                ? PLATFORMS[previewPlatform].bestTimeAr
+                : PLATFORMS[previewPlatform].bestTimeEn}
+            </strong>
+          </div>
+        </aside>
+      </div>
+    </>
+  );
+};

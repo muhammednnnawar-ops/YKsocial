@@ -1,0 +1,16 @@
+{
+  "name": "YKsocial — Social Media Command Studio",
+  "short_name": "YKsocial",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F6F2",
+  "theme_color": "#D94E2A",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

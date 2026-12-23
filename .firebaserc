@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "absolute-bricolage-mskhn",
+    "production": "absolute-bricolage-mskhn"
+  }
+}

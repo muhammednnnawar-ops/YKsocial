@@ -1,0 +1,427 @@
+import React, { useMemo, useState } from 'react';
+import { Archive, MessageSquarePlus, Search, Send } from 'lucide-react';
+import type { TranslationBundle } from '../i18n/translations';
+import {
+  PLATFORM_LIST,
+  type InboxItem,
+  type Language,
+  type PlatformId,
+} from '../types/social';
+import { PlatformBadge } from './PlatformBadge';
+
+interface InboxViewProps {
+  t: TranslationBundle;
+  lang: Language;
+  items: InboxItem[];
+  onReply: (item: InboxItem, replyText: string) => Promise<void>;
+  onArchive: (item: InboxItem) => Promise<void>;
+  onCreateMessage: (payload: {
+    platform: PlatformId;
+    type: InboxItem['type'];
+    senderName: string;
+    senderHandle: string;
+    message: string;
+    sentiment: InboxItem['sentiment'];
+  }) => Promise<void>;
+}
+
+export const InboxView: React.FC<InboxViewProps> = ({
+  t,
+  lang,
+  items,
+  onReply,
+  onArchive,
+  onCreateMessage,
+}) => {
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unread' | 'replied' | 'archived'>('all');
+  const [platformFilter, setPlatformFilter] = useState<PlatformId | 'all'>('all');
+  const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(items[0]?.id || null);
+  const [replyDraft, setReplyDraft] = useState('');
+  const [sending, setSending] = useState(false);
+
+  // Add incoming message modal
+  const [showAdd, setShowAdd] = useState(false);
+  const [newPlatform, setNewPlatform] = useState<PlatformId>('instagram');
+  const [newType, setNewType] = useState<InboxItem['type']>('dm');
+  const [newSender, setNewSender] = useState('');
+  const [newHandle, setNewHandle] = useState('');
+  const [newBody, setNewBody] = useState('');
+  const [newSentiment, setNewSentiment] = useState<InboxItem['sentiment']>('urgent');
+
+  const filtered = useMemo(() => {
+    return items.filter((item) => {
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (platformFilter !== 'all' && item.platform !== platformFilter) return false;
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        const hay = `${item.senderName} ${item.senderHandle} ${item.message}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, statusFilter, platformFilter, search]);
+
+  const activeItem = filtered.find((i) => i.id === selectedId) || filtered[0] || null;
+
+  const handleSendReply = async () => {
+    if (!activeItem || !replyDraft.trim()) return;
+    setSending(true);
+    try {
+      await onReply(activeItem, replyDraft.trim());
+      setReplyDraft('');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSender.trim() || !newBody.trim()) return;
+    await onCreateMessage({
+      platform: newPlatform,
+      type: newType,
+      senderName: newSender.trim().slice(0, 100),
+      senderHandle: (newHandle.trim() || `@${newSender.trim().toLowerCase().replace(/\s+/g, '')}`).slice(0, 80),
+      message: newBody.trim().slice(0, 2000),
+      sentiment: newSentiment,
+    });
+    setNewSender('');
+    setNewHandle('');
+    setNewBody('');
+    setShowAdd(false);
+  };
+
+  return (
+    <>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{t.inbox.title}</h1>
+          <p className="page-subtitle">{t.inbox.subtitle}</p>
+        </div>
+        <button id="inbox-add-btn" className="btn btn-secondary" onClick={() => setShowAdd(true)}>
+          <MessageSquarePlus size={15} /> {t.inbox.addMessage}
+        </button>
+      </div>
+
+      {/* Filters */}
+      <div className="card card-pad" style={{ padding: '12px 16px' }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {(['all', 'unread', 'replied', 'archived'] as const).map((st) => (
+              <button
+                key={st}
+                className={`chip chip-btn ${statusFilter === st ? 'selected' : ''}`}
+                onClick={() => setStatusFilter(st)}
+              >
+                {t.inbox[st]}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <select
+              className="select"
+              style={{ width: 150 }}
+              value={platformFilter}
+              onChange={(e) => setPlatformFilter(e.target.value as PlatformId | 'all')}
+            >
+              <option value="all">{t.calendar.allPlatforms}</option>
+              {PLATFORM_LIST.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {lang === 'ar' ? p.nameAr : p.nameEn}
+                </option>
+              ))}
+            </select>
+            <div style={{ position: 'relative', width: 220 }}>
+              <Search
+                size={14}
+                style={{
+                  position: 'absolute',
+                  top: '50%',
+                  insetInlineStart: 10,
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                }}
+              />
+              <input
+                className="input"
+                style={{ paddingInlineStart: 32 }}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t.inbox.searchPlaceholder}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Split Pane */}
+      <div className="card grid-inbox">
+        <div className="inbox-list">
+          {filtered.length === 0 ? (
+            <div style={{ padding: 24, color: 'var(--text-muted)', fontSize: 13.5 }}>
+              {t.inbox.selectConversation}
+            </div>
+          ) : (
+            filtered.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`inbox-row ${activeItem?.id === item.id ? 'selected' : ''}`}
+                onClick={() => setSelectedId(item.id)}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <PlatformBadge platform={item.platform} lang={lang} compact />
+                  <span className={`status-pill status-${item.sentiment}`}>
+                    {t.inbox.sentiments[item.sentiment]}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                  <strong style={{ fontSize: 14 }}>{item.senderName}</strong>
+                  <span className={`status-pill status-${item.status}`}>
+                    {t.inbox[item.status]}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 13,
+                    color: 'var(--text-secondary)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {item.message}
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+
+        <div className="inbox-detail">
+          {activeItem ? (
+            <>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                    paddingBottom: 14,
+                    borderBottom: '1px solid var(--border-hairline)',
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                      <strong style={{ fontSize: 16 }}>{activeItem.senderName}</strong>
+                      <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        {activeItem.senderHandle}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <PlatformBadge platform={activeItem.platform} lang={lang} />
+                      <span className="chip">{t.inbox.types[activeItem.type]}</span>
+                      <span className={`status-pill status-${activeItem.sentiment}`}>
+                        {t.inbox.sentiments[activeItem.sentiment]}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => onArchive(activeItem)}
+                  >
+                    <Archive size={14} /> {t.actions.archive}
+                  </button>
+                </div>
+
+                {/* Incoming Bubble */}
+                <div
+                  style={{
+                    padding: '14px 16px',
+                    borderRadius: 12,
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-hairline)',
+                    fontSize: 14.5,
+                    lineHeight: 1.65,
+                  }}
+                >
+                  {activeItem.message}
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
+                    {new Date(activeItem.createdAt).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US')}
+                  </div>
+                </div>
+
+                {activeItem.replyText ? (
+                  <div
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: 12,
+                      background: 'var(--emerald-soft)',
+                      border: '1px solid transparent',
+                      fontSize: 14,
+                      lineHeight: 1.6,
+                      alignSelf: 'flex-end',
+                      maxWidth: '88%',
+                    }}
+                  >
+                    <strong style={{ display: 'block', fontSize: 11.5, marginBottom: 4 }}>
+                      YKsocial
+                    </strong>
+                    {activeItem.replyText}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Reply Area */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
+                    {t.inbox.quickReplies}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {t.inbox.cannedReplies.map((reply, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        className="chip chip-btn"
+                        style={{ maxWidth: '100%', textAlign: 'start' }}
+                        onClick={() => setReplyDraft(reply)}
+                      >
+                        {reply.slice(0, 52)}...
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    id="inbox-reply-input"
+                    className="input"
+                    value={replyDraft}
+                    onChange={(e) => setReplyDraft(e.target.value)}
+                    placeholder={t.inbox.replyPlaceholder}
+                    maxLength={2000}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendReply();
+                      }
+                    }}
+                  />
+                  <button
+                    id="inbox-send-reply-btn"
+                    className="btn btn-primary"
+                    disabled={sending || !replyDraft.trim()}
+                    onClick={handleSendReply}
+                  >
+                    <Send size={15} /> {t.actions.reply}
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div style={{ margin: 'auto', color: 'var(--text-muted)', fontSize: 14 }}>
+              {t.inbox.selectConversation}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Add Message Modal */}
+      {showAdd ? (
+        <div className="modal-backdrop" onClick={() => setShowAdd(false)}>
+          <form className="modal-card" onSubmit={handleCreate} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: '0 0 14px' }}>{t.inbox.addMessage}</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="grid-2">
+                <label className="field">
+                  <span className="field-label">{t.channels.platform}</span>
+                  <select
+                    className="select"
+                    value={newPlatform}
+                    onChange={(e) => setNewPlatform(e.target.value as PlatformId)}
+                  >
+                    {PLATFORM_LIST.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {lang === 'ar' ? p.nameAr : p.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span className="field-label">{t.media.type}</span>
+                  <select
+                    className="select"
+                    value={newType}
+                    onChange={(e) => setNewType(e.target.value as InboxItem['type'])}
+                  >
+                    <option value="dm">{t.inbox.types.dm}</option>
+                    <option value="comment">{t.inbox.types.comment}</option>
+                    <option value="mention">{t.inbox.types.mention}</option>
+                    <option value="review">{t.inbox.types.review}</option>
+                  </select>
+                </label>
+              </div>
+              <div className="grid-2">
+                <label className="field">
+                  <span className="field-label">{t.team.name}</span>
+                  <input
+                    className="input"
+                    required
+                    value={newSender}
+                    onChange={(e) => setNewSender(e.target.value)}
+                    maxLength={100}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">{t.channels.handle}</span>
+                  <input
+                    className="input"
+                    value={newHandle}
+                    onChange={(e) => setNewHandle(e.target.value)}
+                    placeholder="@username"
+                    maxLength={80}
+                  />
+                </label>
+              </div>
+              <label className="field">
+                <span className="field-label">{t.inbox.sentiments.urgent}</span>
+                <select
+                  className="select"
+                  value={newSentiment}
+                  onChange={(e) => setNewSentiment(e.target.value as InboxItem['sentiment'])}
+                >
+                  <option value="urgent">{t.inbox.sentiments.urgent}</option>
+                  <option value="positive">{t.inbox.sentiments.positive}</option>
+                  <option value="neutral">{t.inbox.sentiments.neutral}</option>
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">{t.composer.caption}</span>
+                <textarea
+                  className="textarea"
+                  required
+                  style={{ minHeight: 90 }}
+                  value={newBody}
+                  onChange={(e) => setNewBody(e.target.value)}
+                  maxLength={2000}
+                />
+              </label>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <button type="button" className="btn btn-subtle" onClick={() => setShowAdd(false)}>
+                  {t.actions.cancel}
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  {t.actions.save}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      ) : null}
+    </>
+  );
+};

@@ -1,0 +1,188 @@
+export type PlatformId = 'facebook' | 'instagram' | 'tiktok' | 'x' | 'linkedin' | 'youtube';
+
+export type Language = 'ar' | 'en';
+export type ThemeMode = 'light' | 'dark';
+
+export type NavSection =
+  | 'overview'
+  | 'composer'
+  | 'calendar'
+  | 'inbox'
+  | 'analytics'
+  | 'media'
+  | 'channels'
+  | 'team';
+
+export interface SocialAccount {
+  id: string;
+  ownerId: string;
+  platform: PlatformId;
+  handle: string;
+  displayName: string;
+  status: 'connected' | 'reconnect_needed' | 'paused';
+  followersCount: number;
+  engagementRate: number;
+  monthlyReach: number;
+  autoPublish: boolean;
+  webhookUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PostMetrics {
+  impressions: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  clicks: number;
+}
+
+export interface SocialPost {
+  id: string;
+  ownerId: string;
+  title: string;
+  content: string;
+  platforms: PlatformId[];
+  status: 'draft' | 'pending_approval' | 'scheduled' | 'published' | 'failed';
+  scheduledAt?: string;
+  publishedAt?: string;
+  mediaUrl?: string;
+  mediaType: 'none' | 'image' | 'video' | 'carousel';
+  hashtags: string[];
+  campaign?: string;
+  firstComment?: string;
+  approvalNote?: string;
+  metrics: PostMetrics;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InboxItem {
+  id: string;
+  ownerId: string;
+  platform: PlatformId;
+  type: 'comment' | 'dm' | 'mention' | 'review';
+  senderName: string;
+  senderHandle: string;
+  message: string;
+  sentiment: 'positive' | 'neutral' | 'urgent';
+  status: 'unread' | 'replied' | 'archived';
+  replyText?: string;
+  repliedAt?: string;
+  createdAt: string;
+}
+
+export interface MediaAsset {
+  id: string;
+  ownerId: string;
+  title: string;
+  url: string;
+  type: 'image' | 'video';
+  folder: string;
+  aspectRatio: string;
+  tags: string[];
+  createdAt: string;
+}
+
+export interface TeamMember {
+  id: string;
+  ownerId: string;
+  name: string;
+  email: string;
+  role: 'admin' | 'editor' | 'approver' | 'analyst';
+  status: 'active' | 'invited';
+  assignedPlatforms: PlatformId[];
+  createdAt: string;
+}
+
+export interface ActivityLog {
+  id: string;
+  ownerId: string;
+  action: string;
+  summary: string;
+  platforms: PlatformId[];
+  createdAt: string;
+}
+
+export interface PlatformMeta {
+  id: PlatformId;
+  nameEn: string;
+  nameAr: string;
+  shortLabel: string;
+  charLimit: number;
+  color: string;
+  softBg: string;
+  bestTimeAr: string;
+  bestTimeEn: string;
+}
+
+export const PLATFORMS: Record<PlatformId, PlatformMeta> = {
+  facebook: {
+    id: 'facebook',
+    nameEn: 'Facebook',
+    nameAr: 'فيسبوك',
+    shortLabel: 'FB',
+    charLimit: 63206,
+    color: '#1877F2',
+    softBg: 'rgba(24, 119, 242, 0.12)',
+    bestTimeAr: '1:00 م – 4:00 م',
+    bestTimeEn: '1:00 PM – 4:00 PM',
+  },
+  instagram: {
+    id: 'instagram',
+    nameEn: 'Instagram',
+    nameAr: 'إنستجرام',
+    shortLabel: 'IG',
+    charLimit: 2200,
+    color: '#E1306C',
+    softBg: 'rgba(225, 48, 108, 0.12)',
+    bestTimeAr: '7:00 م – 10:00 م',
+    bestTimeEn: '7:00 PM – 10:00 PM',
+  },
+  tiktok: {
+    id: 'tiktok',
+    nameEn: 'TikTok',
+    nameAr: 'تيك توك',
+    shortLabel: 'TT',
+    charLimit: 2200,
+    color: '#0F766E',
+    softBg: 'rgba(15, 118, 110, 0.12)',
+    bestTimeAr: '8:00 م – 11:30 م',
+    bestTimeEn: '8:00 PM – 11:30 PM',
+  },
+  x: {
+    id: 'x',
+    nameEn: 'X (Twitter)',
+    nameAr: 'إكس (تويتر)',
+    shortLabel: 'X',
+    charLimit: 280,
+    color: '#1E293B',
+    softBg: 'rgba(30, 41, 59, 0.12)',
+    bestTimeAr: '9:00 ص – 12:00 م',
+    bestTimeEn: '9:00 AM – 12:00 PM',
+  },
+  linkedin: {
+    id: 'linkedin',
+    nameEn: 'LinkedIn',
+    nameAr: 'لينكدإن',
+    shortLabel: 'IN',
+    charLimit: 3000,
+    color: '#0A66C2',
+    softBg: 'rgba(10, 102, 194, 0.12)',
+    bestTimeAr: '10:00 ص – 1:00 م',
+    bestTimeEn: '10:00 AM – 1:00 PM',
+  },
+  youtube: {
+    id: 'youtube',
+    nameEn: 'YouTube',
+    nameAr: 'يوتيوب',
+    shortLabel: 'YT',
+    charLimit: 5000,
+    color: '#DC2626',
+    softBg: 'rgba(220, 38, 38, 0.12)',
+    bestTimeAr: '6:00 م – 9:00 م',
+    bestTimeEn: '6:00 PM – 9:00 PM',
+  },
+};
+
+export const PLATFORM_LIST: PlatformMeta[] = Object.values(PLATFORMS);

@@ -1,0 +1,434 @@
+{
+  "entities": {
+    "SocialAccount": {
+      "title": "Social Account",
+      "description": "Connected social media channel managed by a user",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner",
+          "maxLength": 128
+        },
+        "platform": {
+          "type": "string",
+          "description": "Social platform identifier",
+          "pattern": "^(facebook|instagram|tiktok|x|linkedin|youtube)$"
+        },
+        "handle": {
+          "type": "string",
+          "description": "Channel handle or username",
+          "maxLength": 80
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Channel display name",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "description": "Connection health status",
+          "pattern": "^(connected|reconnect_needed|paused)$"
+        },
+        "followersCount": {
+          "type": "number",
+          "description": "Total follower or subscriber count"
+        },
+        "engagementRate": {
+          "type": "number",
+          "description": "Average engagement percentage"
+        },
+        "monthlyReach": {
+          "type": "number",
+          "description": "Estimated 30-day reach"
+        },
+        "autoPublish": {
+          "type": "boolean",
+          "description": "Whether scheduled posts publish automatically"
+        },
+        "webhookUrl": {
+          "type": "string",
+          "description": "Optional automation webhook or connector endpoint",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO last update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "platform",
+        "handle",
+        "displayName",
+        "status",
+        "followersCount",
+        "engagementRate",
+        "monthlyReach",
+        "autoPublish",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SocialPost": {
+      "title": "Social Post",
+      "description": "Multi-platform social media post draft, scheduled item, or published content",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the post owner",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Internal campaign or post title",
+          "maxLength": 160
+        },
+        "content": {
+          "type": "string",
+          "description": "Post caption or body text",
+          "maxLength": 5000
+        },
+        "platforms": {
+          "type": "array",
+          "description": "Target social media platforms",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "string",
+          "description": "Workflow lifecycle status",
+          "pattern": "^(draft|pending_approval|scheduled|published|failed)$"
+        },
+        "scheduledAt": {
+          "type": "string",
+          "description": "ISO timestamp for scheduled publishing",
+          "maxLength": 40
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "ISO timestamp when published",
+          "maxLength": 40
+        },
+        "mediaUrl": {
+          "type": "string",
+          "description": "Attached image or video URL",
+          "maxLength": 500
+        },
+        "mediaType": {
+          "type": "string",
+          "description": "Type of media attached",
+          "pattern": "^(none|image|video|carousel)$"
+        },
+        "hashtags": {
+          "type": "array",
+          "description": "Hashtag strings without or with #",
+          "items": {
+            "type": "string"
+          }
+        },
+        "campaign": {
+          "type": "string",
+          "description": "Campaign grouping label",
+          "maxLength": 100
+        },
+        "firstComment": {
+          "type": "string",
+          "description": "Optional auto-posted first comment",
+          "maxLength": 1000
+        },
+        "approvalNote": {
+          "type": "string",
+          "description": "Reviewer or approval note",
+          "maxLength": 500
+        },
+        "metrics": {
+          "type": "object",
+          "description": "Aggregated post performance metrics"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "content",
+        "platforms",
+        "status",
+        "mediaType",
+        "hashtags",
+        "metrics",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InboxItem": {
+      "title": "Inbox Item",
+      "description": "Unified social comment, direct message, mention, or review",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner",
+          "maxLength": 128
+        },
+        "platform": {
+          "type": "string",
+          "description": "Source social platform",
+          "pattern": "^(facebook|instagram|tiktok|x|linkedin|youtube)$"
+        },
+        "type": {
+          "type": "string",
+          "description": "Interaction type",
+          "pattern": "^(comment|dm|mention|review)$"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Author display name",
+          "maxLength": 100
+        },
+        "senderHandle": {
+          "type": "string",
+          "description": "Author handle",
+          "maxLength": 80
+        },
+        "message": {
+          "type": "string",
+          "description": "Incoming message text",
+          "maxLength": 2000
+        },
+        "sentiment": {
+          "type": "string",
+          "description": "Detected sentiment priority",
+          "pattern": "^(positive|neutral|urgent)$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Inbox triage status",
+          "pattern": "^(unread|replied|archived)$"
+        },
+        "replyText": {
+          "type": "string",
+          "description": "Sent reply text",
+          "maxLength": 2000
+        },
+        "repliedAt": {
+          "type": "string",
+          "description": "ISO timestamp when replied",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp of message",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "platform",
+        "type",
+        "senderName",
+        "senderHandle",
+        "message",
+        "sentiment",
+        "status",
+        "createdAt"
+      ]
+    },
+    "MediaAsset": {
+      "title": "Media Asset",
+      "description": "Reusable campaign visual or video asset in the media library",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the asset owner",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Asset title",
+          "maxLength": 120
+        },
+        "url": {
+          "type": "string",
+          "description": "Asset URL or bundled path",
+          "maxLength": 500
+        },
+        "type": {
+          "type": "string",
+          "description": "Asset media format",
+          "pattern": "^(image|video)$"
+        },
+        "folder": {
+          "type": "string",
+          "description": "Library folder name",
+          "maxLength": 60
+        },
+        "aspectRatio": {
+          "type": "string",
+          "description": "Aspect ratio label such as 16:9 or 1:1",
+          "maxLength": 20
+        },
+        "tags": {
+          "type": "array",
+          "description": "Searchable tags",
+          "items": {
+            "type": "string"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "url",
+        "type",
+        "folder",
+        "aspectRatio",
+        "tags",
+        "createdAt"
+      ]
+    },
+    "TeamMember": {
+      "title": "Team Member",
+      "description": "Workspace collaborator with role-based permissions",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of workspace owner",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Collaborator full name",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "description": "Collaborator email address",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "description": "Workspace permission role",
+          "pattern": "^(admin|editor|approver|analyst)$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Invitation or active status",
+          "pattern": "^(active|invited)$"
+        },
+        "assignedPlatforms": {
+          "type": "array",
+          "description": "Platforms this member manages",
+          "items": {
+            "type": "string"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "email",
+        "role",
+        "status",
+        "assignedPlatforms",
+        "createdAt"
+      ]
+    },
+    "ActivityLog": {
+      "title": "Activity Log",
+      "description": "Server-generated audit trail for publishing and AI studio runs",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of workspace owner",
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "description": "Event action code",
+          "maxLength": 80
+        },
+        "summary": {
+          "type": "string",
+          "description": "Human-readable event summary",
+          "maxLength": 300
+        },
+        "platforms": {
+          "type": "array",
+          "description": "Involved platforms",
+          "items": {
+            "type": "string"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "action",
+        "summary",
+        "platforms",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/socialAccounts/{accountId}": {
+      "schema": "SocialAccount",
+      "description": "Connected social media accounts per workspace owner"
+    },
+    "/posts/{postId}": {
+      "schema": "SocialPost",
+      "description": "Multi-platform drafts, scheduled items, approvals, and published posts"
+    },
+    "/inboxItems/{itemId}": {
+      "schema": "InboxItem",
+      "description": "Unified social inbox comments, DMs, mentions, and reviews"
+    },
+    "/mediaAssets/{assetId}": {
+      "schema": "MediaAsset",
+      "description": "Campaign media library assets"
+    },
+    "/teamMembers/{memberId}": {
+      "schema": "TeamMember",
+      "description": "Workspace team collaborators and approval roles"
+    },
+    "/activityLogs/{logId}": {
+      "schema": "ActivityLog",
+      "description": "Server-written publishing and automation audit log"
+    }
+  }
+}

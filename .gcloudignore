@@ -1,0 +1,11 @@
+.git/
+.env*
+.next/cache/
+node_modules/.cache/
+.cache/
+.turbo/
+coverage/
+android/
+*.map
+*.d.ts
+*.tsbuildinfo
