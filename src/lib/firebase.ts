@@ -1,9 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
@@ -115,6 +119,53 @@ export async function signInWithGoogle(): Promise<SignInResult> {
       return { user: null, needsExternalBrowser: true, errorCode: code };
     }
     throw err;
+  }
+}
+
+export async function signUpWithEmail(
+  displayName: string,
+  email: string,
+  password: string
+): Promise<User> {
+  const cred = await createUserWithEmailAndPassword(auth, email, password);
+  if (displayName.trim()) {
+    await updateProfile(cred.user, { displayName: displayName.trim() });
+  }
+  return cred.user;
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const cred = await signInWithEmailAndPassword(auth, email, password);
+  return cred.user;
+}
+
+export async function resetPasswordEmail(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email);
+}
+
+export function mapAuthError(err: unknown, lang: 'ar' | 'en'): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const isAr = lang === 'ar';
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return isAr ? 'هذا البريد الإلكتروني مسجّل بالفعل. جرّب تسجيل الدخول.' : 'This email is already registered. Try signing in.';
+    case 'auth/invalid-email':
+      return isAr ? 'صيغة البريد الإلكتروني غير صحيحة.' : 'Invalid email address.';
+    case 'auth/weak-password':
+      return isAr ? 'كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل.' : 'Password is too weak (minimum 6 characters).';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return isAr ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Incorrect email or password.';
+    case 'auth/too-many-requests':
+      return isAr ? 'محاولات كثيرة، انتظر دقيقة ثم حاول مجدداً.' : 'Too many attempts. Please wait a minute and try again.';
+    case 'auth/network-request-failed':
+      return isAr ? 'تحقق من اتصالك بالإنترنت وحاول مجدداً.' : 'Network error. Please check your connection.';
+    default:
+      return isAr ? 'حدث خطأ أثناء المصادقة. حاول مرة أخرى.' : 'Authentication failed. Please try again.';
   }
 }
 

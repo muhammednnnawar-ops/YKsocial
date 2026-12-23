@@ -1,7 +1,23 @@
 import React, { useState } from 'react';
-import { Clock, ExternalLink, Pause, Play, Plus, Server, Smartphone, Trash2 } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  ExternalLink,
+  Link2,
+  Pause,
+  Play,
+  Plus,
+  Server,
+  Smartphone,
+  Trash2,
+} from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
 import {
+  getApiBaseUrl,
   getCustomServerUrl,
   getRuntimePlatform,
   setCustomServerUrl,
@@ -21,6 +37,48 @@ export interface PlatformIntegrationStatus {
   callbackUrl: string;
   webhookEndpoint: string;
 }
+
+const DEVELOPER_PORTALS: Record<PlatformId, { labelAr: string; labelEn: string; url: string }> = {
+  facebook: {
+    labelAr: 'بوابة مطوري Meta (Facebook)',
+    labelEn: 'Meta for Developers',
+    url: 'https://developers.facebook.com/apps/',
+  },
+  instagram: {
+    labelAr: 'بوابة مطوري Meta (Instagram Graph)',
+    labelEn: 'Meta Instagram Graph API',
+    url: 'https://developers.facebook.com/docs/instagram-platform/',
+  },
+  tiktok: {
+    labelAr: 'بوابة مطوري TikTok',
+    labelEn: 'TikTok for Developers',
+    url: 'https://developers.tiktok.com/',
+  },
+  x: {
+    labelAr: 'بوابة مطوري X (Twitter)',
+    labelEn: 'X Developer Portal',
+    url: 'https://developer.x.com/en/portal/dashboard',
+  },
+  linkedin: {
+    labelAr: 'بوابة مطوري LinkedIn',
+    labelEn: 'LinkedIn Developers',
+    url: 'https://www.linkedin.com/developers/apps',
+  },
+  youtube: {
+    labelAr: 'Google Cloud (YouTube Data API)',
+    labelEn: 'Google Cloud YouTube API',
+    url: 'https://console.cloud.google.com/apis/library/youtube.googleapis.com',
+  },
+};
+
+const DEFAULT_ENV_VARS: Record<PlatformId, string[]> = {
+  facebook: ['META_APP_ID', 'META_APP_SECRET'],
+  instagram: ['META_APP_ID', 'META_APP_SECRET'],
+  tiktok: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET'],
+  x: ['X_CLIENT_ID', 'X_CLIENT_SECRET'],
+  linkedin: ['LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET'],
+  youtube: ['YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET'],
+};
 
 interface ChannelsViewProps {
   t: TranslationBundle;
@@ -65,8 +123,32 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   const [webhookUrl, setWebhookUrl] = useState('');
   const [serverInput, setServerInput] = useState(() => getCustomServerUrl());
   const [runningCron, setRunningCron] = useState(false);
+  const [expandedPlatform, setExpandedPlatform] = useState<PlatformId | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const runtime = getRuntimePlatform();
+  const isAr = lang === 'ar';
+  const baseUrl =
+    getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : 'https://social.novelallin.com');
+
+  const connectedPlatformsCount = new Set(
+    accounts.filter((a) => a.status === 'connected').map((a) => a.platform)
+  ).size;
+
+  const openQuickAdd = (pl: PlatformId) => {
+    setPlatform(pl);
+    setShowAdd(true);
+  };
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,9 +177,13 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
       <div className="page-header">
         <div>
           <h1 className="page-title">{t.channels.title}</h1>
-          <p className="page-subtitle">{t.channels.subtitle}</p>
+          <p className="page-subtitle">
+            {isAr
+              ? `تم ربط ${connectedPlatformsCount} من أصل 6 منصات سوشيال ميديا لهذا البيزنس.`
+              : `${connectedPlatformsCount} of 6 social platforms connected for this business.`}
+          </p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="page-header-actions">
           <button
             id="channels-run-scheduler-btn"
             className="btn btn-secondary"
@@ -119,111 +205,219 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         </div>
       </div>
 
-      {/* Connected Channels */}
-      <div className="grid-3">
-        {accounts.map((acc) => (
-          <article key={acc.id} className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <PlatformBadge platform={acc.platform} lang={lang} />
-              <span className={`status-pill status-${acc.status}`}>
-                {t.channels[acc.status]}
-              </span>
-            </div>
-
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 16 }}>{acc.displayName}</div>
-              <div className="mono" style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                {acc.handle}
-              </div>
-            </div>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '9px 12px',
-                borderRadius: 8,
-                background: 'var(--bg-canvas)',
-                border: '1px solid var(--border-hairline)',
-                fontSize: 13,
-                cursor: 'pointer',
-              }}
-            >
-              <span>{t.channels.autoPublish}</span>
-              <input
-                type="checkbox"
-                checked={acc.autoPublish}
-                onChange={() => onToggleAutoPublish(acc)}
-              />
-            </label>
-
-            <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
-              <button
-                className="btn btn-secondary btn-sm"
-                style={{ flex: 1 }}
-                onClick={() => onToggleStatus(acc)}
-              >
-                {acc.status === 'connected' ? <Pause size={13} /> : <Play size={13} />}
-                {acc.status === 'connected' ? t.channels.paused : t.channels.connected}
-              </button>
-              <button
-                className="btn btn-danger-soft btn-sm"
-                onClick={() => onDeleteChannel(acc.id)}
-                aria-label={t.actions.delete}
-              >
-                <Trash2 size={13} />
-              </button>
-            </div>
-          </article>
-        ))}
-      </div>
-
-      {/* Official OAuth 2.0 & Webhooks Connectors */}
+      {/* 6-Platform Unified Connection Hub */}
       <section className="card card-pad">
-        <div className="card-header">
-          <h2 className="card-title">{t.channels.oauthSectionTitle}</h2>
+        <div className="card-header" style={{ marginBottom: 14 }}>
+          <div>
+            <h2 className="card-title">{t.channels.oauthSectionTitle}</h2>
+            <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
+              {isAr
+                ? 'اربط أي منصة من الـ 6 عبر OAuth 2.0 الرسمي أو عبر رابط Webhook مباشر (Make / Zapier / n8n).'
+                : 'Connect any of the 6 platforms via official OAuth 2.0 or a direct HTTPS Webhook (Make / Zapier / n8n).'}
+            </p>
+          </div>
+          <span className="status-pill status-connected tabular">
+            {connectedPlatformsCount} / 6
+          </span>
         </div>
+
         <div className="grid-3">
           {PLATFORM_LIST.map((pl) => {
             const info = integrations.find((i) => i.platform === pl.id);
             const ready = Boolean(info?.oauthConfigured);
+            const linkedCount = accounts.filter(
+              (a) => a.platform === pl.id && a.status === 'connected'
+            ).length;
+            const callbackUrl = info?.callbackUrl || `${baseUrl}/api/oauth/${pl.id}/callback`;
+            const webhookEndpoint = info?.webhookEndpoint || `${baseUrl}/api/webhooks/${pl.id}`;
+            const envVars = info?.envVars || DEFAULT_ENV_VARS[pl.id];
+            const portal = DEVELOPER_PORTALS[pl.id];
+            const isExpanded = expandedPlatform === pl.id;
+
             return (
-              <div
-                key={pl.id}
-                style={{
-                  padding: 14,
-                  borderRadius: 12,
-                  border: '1px solid var(--border-hairline)',
-                  background: 'var(--bg-canvas)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <div key={pl.id} className="platform-hub-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <PlatformBadge platform={pl.id} lang={lang} />
-                  <span className={`status-pill ${ready ? 'status-connected' : 'status-scheduled'}`}>
-                    {ready ? t.channels.oauthReady : t.channels.oauthNeedsEnv}
-                  </span>
+                  {linkedCount > 0 ? (
+                    <span className="status-pill status-connected">
+                      <CheckCircle2 size={12} />{' '}
+                      {isAr ? `${linkedCount} متصل` : `${linkedCount} linked`}
+                    </span>
+                  ) : (
+                    <span className={`status-pill ${ready ? 'status-connected' : 'status-scheduled'}`}>
+                      {ready ? t.channels.oauthReady : isAr ? 'جاهز للربط' : 'Ready to link'}
+                    </span>
+                  )}
                 </div>
-                {info ? (
-                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
-                    {info.envVars.join(' / ')}
-                  </div>
-                ) : null}
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${ready ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ flex: 1, minWidth: 110 }}
+                    onClick={() => onStartOAuth(pl.id)}
+                  >
+                    <ExternalLink size={13} /> {isAr ? 'ربط OAuth' : 'OAuth Connect'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ flex: 1, minWidth: 110 }}
+                    onClick={() => openQuickAdd(pl.id)}
+                  >
+                    <Link2 size={13} /> {isAr ? 'ربط سريع' : 'Quick Link'}
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => onStartOAuth(pl.id)}
+                  className="platform-dev-toggle"
+                  onClick={() => setExpandedPlatform(isExpanded ? null : pl.id)}
                 >
-                  <ExternalLink size={13} /> {t.actions.connectOAuth}
+                  <span>{isAr ? 'إعدادات المطور وروابط الربط' : 'Developer Callback & Webhook'}</span>
+                  {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 </button>
+
+                {isExpanded ? (
+                  <div className="platform-dev-box">
+                    <div>
+                      <div className="platform-dev-label">OAuth Callback URL</div>
+                      <div className="platform-copy-row">
+                        <span className="mono platform-copy-val">{callbackUrl}</span>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 28, height: 28 }}
+                          onClick={() => copyText(`cb-${pl.id}`, callbackUrl)}
+                          aria-label="Copy callback URL"
+                        >
+                          {copiedKey === `cb-${pl.id}` ? <Check size={13} /> : <Copy size={13} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="platform-dev-label">Webhook Endpoint</div>
+                      <div className="platform-copy-row">
+                        <span className="mono platform-copy-val">{webhookEndpoint}</span>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 28, height: 28 }}
+                          onClick={() => copyText(`wh-${pl.id}`, webhookEndpoint)}
+                          aria-label="Copy webhook URL"
+                        >
+                          {copiedKey === `wh-${pl.id}` ? <Check size={13} /> : <Copy size={13} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="platform-dev-label">.env Keys</div>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                        {envVars.join(' , ')}
+                      </div>
+                    </div>
+
+                    <a
+                      href={portal.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-link-btn"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}
+                    >
+                      <ExternalLink size={12} />
+                      <span>{isAr ? portal.labelAr : portal.labelEn}</span>
+                    </a>
+                  </div>
+                ) : null}
               </div>
             );
           })}
         </div>
       </section>
+
+      {/* Connected Channels List */}
+      {accounts.length > 0 ? (
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <h2 className="card-title" style={{ margin: 0 }}>
+            {isAr ? 'القنوات المربوطة حالياً' : 'Connected Accounts'} ({accounts.length})
+          </h2>
+          <div className="grid-3">
+            {accounts.map((acc) => (
+              <article key={acc.id} className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <PlatformBadge platform={acc.platform} lang={lang} />
+                  <span className={`status-pill status-${acc.status}`}>
+                    {t.channels[acc.status]}
+                  </span>
+                </div>
+
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 16 }}>{acc.displayName}</div>
+                  <div className="mono" style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                    {acc.handle}
+                  </div>
+                  {acc.webhookUrl ? (
+                    <div
+                      className="mono"
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--emerald)',
+                        marginTop: 4,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Webhook: {acc.webhookUrl}
+                    </div>
+                  ) : null}
+                </div>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '9px 12px',
+                    borderRadius: 8,
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-hairline)',
+                    fontSize: 13,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>{t.channels.autoPublish}</span>
+                  <input
+                    type="checkbox"
+                    checked={acc.autoPublish}
+                    onChange={() => onToggleAutoPublish(acc)}
+                  />
+                </label>
+
+                <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => onToggleStatus(acc)}
+                  >
+                    {acc.status === 'connected' ? <Pause size={13} /> : <Play size={13} />}
+                    {acc.status === 'connected' ? t.channels.paused : t.channels.connected}
+                  </button>
+                  <button
+                    className="btn btn-danger-soft btn-sm"
+                    onClick={() => onDeleteChannel(acc.id)}
+                    aria-label={t.actions.delete}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {/* Custom Server URL & Android Sync */}
       <div className="grid-2">
@@ -235,10 +429,12 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
             {t.channels.serverUrlDesc}
           </p>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input
               id="custom-server-url-input"
               className="input mono"
+              style={{ flex: 1, minWidth: 180 }}
+              dir="ltr"
               value={serverInput}
               onChange={(e) => setServerInput(e.target.value)}
               placeholder={t.channels.serverUrlPlaceholder}
@@ -249,7 +445,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           </div>
         </section>
 
-        <section className="card card-pad" style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <section className="card card-pad" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
           <div
             style={{
               width: 44,
@@ -265,7 +461,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           >
             <Smartphone size={22} />
           </div>
-          <div style={{ flex: 1 }}>
+          <div style={{ flex: 1, minWidth: 170 }}>
             <h2 className="card-title" style={{ marginBottom: 4 }}>
               {t.channels.androidSectionTitle}
             </h2>
@@ -305,6 +501,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   required
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder={isAr ? 'مثال: صفحة المتجر الرسمية' : 'e.g. Official Brand Page'}
                   maxLength={100}
                 />
               </label>
@@ -314,6 +511,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   <input
                     className="input"
                     required
+                    dir="ltr"
                     value={handle}
                     onChange={(e) => setHandle(e.target.value)}
                     placeholder="@brand"
@@ -334,7 +532,8 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
               <label className="field">
                 <span className="field-label">{t.channels.webhookUrl}</span>
                 <input
-                  className="input"
+                  className="input mono"
+                  dir="ltr"
                   value={webhookUrl}
                   onChange={(e) => setWebhookUrl(e.target.value)}
                   placeholder="https://hook.eu2.make.com/..."
@@ -349,14 +548,14 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                 />
                 <span>{t.channels.autoPublish}</span>
               </label>
-              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                <button type="button" className="btn btn-subtle" onClick={() => setShowAdd(false)}>
-                  {t.actions.cancel}
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  {t.actions.save}
-                </button>
-              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowAdd(false)}>
+                {t.actions.cancel}
+              </button>
+              <button type="submit" className="btn btn-primary">
+                {t.actions.save}
+              </button>
             </div>
           </form>
         </div>

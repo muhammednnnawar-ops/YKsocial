@@ -39,7 +39,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onDeletePost,
   publishingId,
 }) => {
-  const [viewMode, setViewMode] = useState<'month' | 'list'>('month');
+  const [viewMode, setViewMode] = useState<'month' | 'list'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'list' : 'month'
+  );
   const [platformFilter, setPlatformFilter] = useState<PlatformId | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<SocialPost['status'] | 'all'>('all');
   const [cursor, setCursor] = useState(() => {
@@ -220,15 +222,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </button>
           </div>
 
-          <div className="calendar-weekdays">
-            {t.calendar.daysShort.map((d) => (
-              <div key={d} className="calendar-weekday">
-                {d}
-              </div>
-            ))}
-          </div>
+          <div className="calendar-scroll-wrap">
+            <div className="calendar-weekdays">
+              {t.calendar.daysShort.map((d) => (
+                <div key={d} className="calendar-weekday">
+                  {d}
+                </div>
+              ))}
+            </div>
 
-          <div className="calendar-grid">
+            <div className="calendar-grid">
             {calendarDays.map((cell) => {
               const items = postsByDay.get(cell.key) || [];
               const isToday = cell.key === todayKey;
@@ -282,6 +285,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 </div>
               );
             })}
+            </div>
           </div>
         </div>
       ) : (

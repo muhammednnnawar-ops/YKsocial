@@ -32,11 +32,13 @@ import {
   X,
 } from 'lucide-react';
 import { AnalyticsView } from './components/AnalyticsView';
+import { AuthModal, type AuthMode } from './components/AuthModal';
 import { BusinessesView } from './components/BusinessesView';
 import { CalendarView } from './components/CalendarView';
 import { ChannelsView, type PlatformIntegrationStatus } from './components/ChannelsView';
 import { ComposerView } from './components/ComposerView';
 import { InboxView } from './components/InboxView';
+import { LandingPage } from './components/LandingPage';
 import { MediaLibraryView } from './components/MediaLibraryView';
 import { OverviewView } from './components/OverviewView';
 import { TeamView } from './components/TeamView';
@@ -65,7 +67,6 @@ import {
   handleFirestoreError,
   isEmbeddedPreview,
   OperationType,
-  signInWithGoogle,
   signOutUser,
 } from './lib/firebase';
 import type {
@@ -96,6 +97,8 @@ export const App: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [needsExternalSignIn, setNeedsExternalSignIn] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthMode | null>(null);
+  const [previewMode, setPreviewMode] = useState(false);
 
   // Live Firestore collections (only populated while authenticated)
   const [liveBusinesses, setLiveBusinesses] = useState<Business[]>([]);
@@ -299,21 +302,38 @@ export const App: React.FC = () => {
   const teamMembers = useMemo(() => allTeam.filter(belongsToActive), [allTeam, belongsToActive]);
   const activityLogs = useMemo(() => allLogs.filter(belongsToActive), [allLogs, belongsToActive]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const oauthStatus = params.get('oauth');
+    const oauthPlatform = params.get('platform');
+    if (oauthStatus) {
+      setSection('channels');
+      if (oauthStatus === 'success') {
+        pushToast(
+          lang === 'ar'
+            ? `تم ربط قناة ${oauthPlatform || ''} بنجاح عبر OAuth 2.0!`
+            : `Connected ${oauthPlatform || 'channel'} via OAuth 2.0!`
+        );
+      } else {
+        pushToast(
+          lang === 'ar'
+            ? `تعذر إتمام ربط ${oauthPlatform || ''}. تأكد من إعدادات OAuth.`
+            : `OAuth connection failed for ${oauthPlatform || 'platform'}.`
+        );
+      }
+      params.delete('oauth');
+      params.delete('platform');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, [lang, pushToast]);
+
   const ensureSignedIn = useCallback(async (): Promise<User | null> => {
     if (auth.currentUser) return auth.currentUser;
-    try {
-      const result = await signInWithGoogle();
-      if (result.needsExternalBrowser) {
-        setNeedsExternalSignIn(true);
-        pushToast(t.banners.signInPopupBlocked);
-        return null;
-      }
-      return result.user;
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Sign-in failed');
-      return null;
-    }
-  }, [pushToast, t.banners.signInPopupBlocked]);
+    setAuthModalMode('signin');
+    return null;
+  }, []);
 
   const handleLoadStarter = async () => {
     const activeUser = await ensureSignedIn();
@@ -911,26 +931,16 @@ export const App: React.FC = () => {
   const renderBusinessSwitcher = () => {
     if (!allBusinesses.length) return null;
     return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div className="biz-switcher">
         <span
+          className="biz-switcher-dot"
           style={{
-            width: 10,
-            height: 10,
-            borderRadius: '50%',
             background: activeBusiness?.brandColor || 'var(--accent)',
-            flexShrink: 0,
           }}
         />
         <select
           id="business-switcher-select"
-          className="select"
-          style={{
-            padding: '6px 10px',
-            fontSize: 13,
-            fontWeight: 700,
-            minWidth: 165,
-            maxWidth: 230,
-          }}
+          className="select biz-switcher-select"
           value={activeBusinessId}
           aria-label={t.businesses.activeLabel}
           onChange={(e) => {
@@ -1012,24 +1022,110 @@ export const App: React.FC = () => {
               id="signout-btn"
               className="icon-btn"
               title={t.actions.signOut}
-              onClick={() => signOutUser()}
+              onClick={() => {
+                setPreviewMode(false);
+                signOutUser();
+              }}
             >
               <LogOut size={15} />
             </button>
           </div>
         ) : (
-          <button
-            id="sidebar-signin-btn"
-            className="btn btn-primary"
-            style={{ width: '100%' }}
-            onClick={() => ensureSignedIn()}
-          >
-            <LogIn size={15} /> {t.actions.signIn}
-          </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <button
+              id="sidebar-signin-btn"
+              className="btn btn-primary"
+              style={{ width: '100%' }}
+              onClick={() => {
+                setMobileDrawerOpen(false);
+                setAuthModalMode('signin');
+              }}
+            >
+              <LogIn size={15} /> {t.actions.signIn}
+            </button>
+            <button
+              id="sidebar-signup-btn"
+              className="btn btn-secondary btn-sm"
+              style={{ width: '100%' }}
+              onClick={() => {
+                setMobileDrawerOpen(false);
+                setAuthModalMode('signup');
+              }}
+            >
+              {lang === 'ar' ? 'إنشاء حساب جديد' : 'Create Account'}
+            </button>
+          </div>
         )}
       </div>
     </>
   );
+
+  // Unauthenticated Landing Page (Web) or Native Auth Screen (Android)
+  if (authReady && !user && !previewMode) {
+    if (runtime === 'android') {
+      return (
+        <>
+          <AuthModal
+            lang={lang}
+            theme={theme}
+            initialMode="signin"
+            standalone
+            onToggleLang={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
+            onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+            onSuccess={(msg) => {
+              pushToast(msg);
+              setAuthModalMode(null);
+            }}
+          />
+          {toasts.length > 0 ? (
+            <div className="toast-stack" role="status" aria-live="polite">
+              {toasts.map((toast) => (
+                <div key={toast.id} className="toast">
+                  {toast.text}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </>
+      );
+    }
+
+    return (
+      <>
+        <LandingPage
+          lang={lang}
+          theme={theme}
+          onToggleLang={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
+          onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+          onOpenSignIn={() => setAuthModalMode('signin')}
+          onOpenSignUp={() => setAuthModalMode('signup')}
+          onTryPreview={() => setPreviewMode(true)}
+        />
+        {authModalMode ? (
+          <AuthModal
+            lang={lang}
+            theme={theme}
+            initialMode={authModalMode}
+            onClose={() => setAuthModalMode(null)}
+            onGooglePopupBlocked={() => setNeedsExternalSignIn(true)}
+            onSuccess={(msg) => {
+              pushToast(msg);
+              setAuthModalMode(null);
+            }}
+          />
+        ) : null}
+        {toasts.length > 0 ? (
+          <div className="toast-stack" role="status" aria-live="polite">
+            {toasts.map((toast) => (
+              <div key={toast.id} className="toast">
+                {toast.text}
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -1053,11 +1149,11 @@ export const App: React.FC = () => {
           <div className="topbar-actions">
             <button
               id="lang-toggle-btn"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-sm topbar-lang-btn"
               onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
             >
               <Globe size={14} />
-              <span>{t.actions.switchLang}</span>
+              <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
             </button>
 
             <button
@@ -1074,10 +1170,10 @@ export const App: React.FC = () => {
               <button
                 id="topbar-signin-btn"
                 className="btn btn-primary btn-sm"
-                onClick={() => ensureSignedIn()}
+                onClick={() => setAuthModalMode('signin')}
               >
                 <LogIn size={14} />
-                <span>{t.actions.signIn}</span>
+                <span className="topbar-signin-label">{t.actions.signIn}</span>
               </button>
             ) : null}
           </div>
@@ -1102,7 +1198,7 @@ export const App: React.FC = () => {
 
           {!user && authReady ? (
             <div className="banner banner-accent">
-              <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ flex: 1, minWidth: 200 }}>
                 <strong style={{ display: 'block', fontSize: 14, marginBottom: 3 }}>
                   {t.banners.previewTitle}
                 </strong>
@@ -1110,15 +1206,20 @@ export const App: React.FC = () => {
                   {t.banners.previewDesc}
                 </span>
               </div>
-              <button className="btn btn-primary btn-sm" onClick={() => ensureSignedIn()}>
-                <LogIn size={14} /> {t.actions.signIn}
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button className="btn btn-primary btn-sm" onClick={() => setAuthModalMode('signup')}>
+                  {lang === 'ar' ? 'إنشاء حساب' : 'Sign Up'}
+                </button>
+                <button className="btn btn-secondary btn-sm" onClick={() => setAuthModalMode('signin')}>
+                  <LogIn size={14} /> {t.actions.signIn}
+                </button>
+              </div>
             </div>
           ) : null}
 
           {isWorkspaceEmpty ? (
             <div className="banner banner-accent">
-              <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ flex: 1, minWidth: 200 }}>
                 <strong style={{ display: 'block', fontSize: 14.5, marginBottom: 3 }}>
                   {t.banners.emptyWorkspaceTitle}
                 </strong>
@@ -1297,22 +1398,25 @@ export const App: React.FC = () => {
           <span>{t.nav.composer}</span>
         </button>
         <button
-          className={`mobile-tab ${section === 'businesses' ? 'active' : ''}`}
-          onClick={() => navigate('businesses')}
+          className={`mobile-tab ${section === 'channels' ? 'active' : ''}`}
+          onClick={() => navigate('channels')}
         >
-          <Building2 size={20} />
-          <span>{t.nav.businesses}</span>
+          <Link2 size={20} />
+          <span>{t.nav.channels}</span>
         </button>
         <button
           className={`mobile-tab ${section === 'inbox' ? 'active' : ''}`}
           onClick={() => navigate('inbox')}
         >
-          <Inbox size={20} />
+          <span style={{ position: 'relative', display: 'inline-flex' }}>
+            <Inbox size={20} />
+            {unreadCount > 0 ? <span className="mobile-tab-dot" /> : null}
+          </span>
           <span>{t.nav.inbox}</span>
         </button>
         <button
           className={`mobile-tab ${
-            ['calendar', 'analytics', 'media', 'channels', 'team'].includes(section) ? 'active' : ''
+            ['businesses', 'calendar', 'analytics', 'media', 'team'].includes(section) ? 'active' : ''
           }`}
           onClick={() => setMobileDrawerOpen(true)}
         >
@@ -1336,6 +1440,20 @@ export const App: React.FC = () => {
             {renderSidebarNav()}
           </div>
         </div>
+      ) : null}
+
+      {authModalMode ? (
+        <AuthModal
+          lang={lang}
+          theme={theme}
+          initialMode={authModalMode}
+          onClose={() => setAuthModalMode(null)}
+          onGooglePopupBlocked={() => setNeedsExternalSignIn(true)}
+          onSuccess={(msg) => {
+            pushToast(msg);
+            setAuthModalMode(null);
+          }}
+        />
       ) : null}
 
       {toasts.length > 0 ? (
