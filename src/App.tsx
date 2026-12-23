@@ -32,7 +32,7 @@ import { MediaLibraryView } from './components/MediaLibraryView';
 import { OverviewView } from './components/OverviewView';
 import { TeamView } from './components/TeamView';
 import { TRANSLATIONS } from './i18n/translations';
-import { apiRequest, fetchSession, logoutAccount } from './lib/api';
+import { apiRequest, fetchSession, logoutAccount, setAuthToken } from './lib/api';
 import {
   getRuntimePlatform,
   registerAndroidBackHandler,
@@ -166,9 +166,39 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Bootstrap JWT session on app start
+  // Bootstrap JWT session (including OAuth callback ?auth_token=) on app start
   useEffect(() => {
     let mounted = true;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const authToken = params.get('auth_token');
+      const authProvider = params.get('auth_provider');
+      const authError = params.get('auth_error');
+      if (authToken) {
+        setAuthToken(authToken);
+        params.delete('auth_token');
+        params.delete('auth_provider');
+        const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+        window.history.replaceState({}, '', cleanUrl);
+        if (authProvider) {
+          pushToast(
+            lang === 'ar'
+              ? `تم تسجيل الدخول عبر ${authProvider} بنجاح!`
+              : `Signed in with ${authProvider}!`
+          );
+        }
+      } else if (authError) {
+        params.delete('auth_error');
+        const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+        window.history.replaceState({}, '', cleanUrl);
+        pushToast(
+          lang === 'ar'
+            ? `تعذر تسجيل الدخول عبر ${authError}. حاول مرة أخرى.`
+            : `Sign-in with ${authError} failed. Please try again.`
+        );
+      }
+    }
+
     fetchSession()
       .then(({ user: sessionUser, appSettings }) => {
         if (!mounted) return;
@@ -185,7 +215,7 @@ export const App: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [refreshWorkspace]);
+  }, [lang, pushToast, refreshWorkspace]);
 
   // Handle OAuth 2.0 callback return query params
   useEffect(() => {

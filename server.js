@@ -233,6 +233,7 @@ initDatabase();
 // Express App & CORS
 const app = express();
 app.use(express.json({ limit: '12mb' }));
+app.use(express.urlencoded({ extended: false }));
 
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
   .split(',')
@@ -568,6 +569,185 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
         }
       : { appName: 'Novel Social', announcement: '', registrationOpen: true, maintenanceMode: false },
   });
+});
+
+// Public Auth Providers Discovery (Google, Facebook, Apple)
+app.get('/api/auth/providers', (_req, res) => {
+  res.json({
+    email: true,
+    google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+    facebook: Boolean(process.env.META_APP_ID && process.env.META_APP_SECRET),
+    apple: Boolean(process.env.APPLE_CLIENT_ID),
+  });
+});
+
+async function findOrCreateOAuthUser({ email, displayName }) {
+  if (!dbReady) await initDatabase();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) throw new Error('Email not provided by OAuth provider');
+  const now = new Date().toISOString();
+
+  const [rows] = await pool.query('SELECT * FROM users WHERE email = ? LIMIT 1', [cleanEmail]);
+  if (rows.length) {
+    const row = rows[0];
+    if (row.status === 'suspended') throw new Error('Account is suspended');
+    await pool.query('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, row.id]);
+    row.last_seen_at = now;
+    const user = serializeUser(row);
+    return { user, token: signJwt({ uid: user.uid, email: user.email, role: user.role }) };
+  }
+
+  const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
+  const regOpen = !settingsRows.length || Boolean(settingsRows[0].registration_open);
+  const [[countRow]] = await pool.query('SELECT COUNT(*) AS cnt FROM users');
+  const isAdminUser = Number(countRow?.cnt || 0) === 0 || getAdminEmails().includes(cleanEmail);
+  if (!regOpen && !isAdminUser) throw new Error('Registration is closed');
+
+  const uid = newId('usr_');
+  const role = isAdminUser ? 'admin' : 'user';
+  const cleanName = String(displayName || '').trim().slice(0, 120) || cleanEmail.split('@')[0];
+  const randomPassHash = hashPassword(crypto.randomBytes(24).toString('hex'));
+
+  await pool.query(
+    `INSERT INTO users (id, email, password_hash, display_name, role, status, plan, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, 'active', 'free', ?, ?)`,
+    [uid, cleanEmail, randomPassHash, cleanName, role, now, now]
+  );
+
+  const user = { uid, email: cleanEmail, displayName: cleanName, role, status: 'active', plan: 'free', createdAt: now, lastSeenAt: now };
+  return { user, token: signJwt({ uid, email: cleanEmail, role }) };
+}
+
+// 1) Google OAuth 2.0 Sign-In
+app.get('/api/auth/oauth/google/start', (req, res) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId || !process.env.GOOGLE_CLIENT_SECRET) {
+    return res.status(501).json({ error: 'Google Login is not configured yet (add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env).' });
+  }
+  const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/google/callback`;
+  const state = encodeURIComponent(encryptJson({ provider: 'google', ts: Date.now() }));
+  const url = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'openid email profile',
+    prompt: 'select_account',
+    state,
+  }).toString()}`;
+  res.json({ authorizationUrl: url });
+});
+
+app.get('/api/auth/oauth/google/callback', async (req, res) => {
+  try {
+    const code = String(req.query.code || '');
+    if (!code) return res.redirect('/?auth_error=google');
+    const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/google/callback`;
+    const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: process.env.GOOGLE_CLIENT_ID || '',
+        client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+    const tokenData = await tokenResp.json().catch(() => ({}));
+    if (!tokenResp.ok || !tokenData.access_token) return res.redirect('/?auth_error=google');
+    const profileResp = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    const profile = await profileResp.json().catch(() => ({}));
+    const { token } = await findOrCreateOAuthUser({ email: profile.email, displayName: profile.name });
+    res.redirect(`/?auth_token=${encodeURIComponent(token)}&auth_provider=google`);
+  } catch (err) {
+    console.error('Google OAuth login error:', err);
+    res.redirect('/?auth_error=google');
+  }
+});
+
+// 2) Facebook OAuth 2.0 Sign-In (uses META_APP_ID & META_APP_SECRET)
+app.get('/api/auth/oauth/facebook/start', (req, res) => {
+  const clientId = process.env.META_APP_ID;
+  if (!clientId || !process.env.META_APP_SECRET) {
+    return res.status(501).json({ error: 'Facebook Login is not configured yet (add META_APP_ID and META_APP_SECRET in .env).' });
+  }
+  const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/facebook/callback`;
+  const state = encodeURIComponent(encryptJson({ provider: 'facebook', ts: Date.now() }));
+  const url = `https://www.facebook.com/v21.0/dialog/oauth?${new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'email,public_profile',
+    state,
+  }).toString()}`;
+  res.json({ authorizationUrl: url });
+});
+
+app.get('/api/auth/oauth/facebook/callback', async (req, res) => {
+  try {
+    const code = String(req.query.code || '');
+    if (!code) return res.redirect('/?auth_error=facebook');
+    const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/facebook/callback`;
+    const tokenUrl = `https://graph.facebook.com/v21.0/oauth/access_token?${new URLSearchParams({
+      client_id: process.env.META_APP_ID || '',
+      client_secret: process.env.META_APP_SECRET || '',
+      redirect_uri: redirectUri,
+      code,
+    }).toString()}`;
+    const tokenResp = await fetch(tokenUrl);
+    const tokenData = await tokenResp.json().catch(() => ({}));
+    if (!tokenResp.ok || !tokenData.access_token) return res.redirect('/?auth_error=facebook');
+    const meResp = await fetch(
+      `https://graph.facebook.com/v21.0/me?fields=id,name,email&access_token=${encodeURIComponent(tokenData.access_token)}`
+    );
+    const me = await meResp.json().catch(() => ({}));
+    const email = me.email || (me.id ? `fb_${me.id}@novelallin.com` : '');
+    const { token } = await findOrCreateOAuthUser({ email, displayName: me.name || 'Facebook User' });
+    res.redirect(`/?auth_token=${encodeURIComponent(token)}&auth_provider=facebook`);
+  } catch (err) {
+    console.error('Facebook OAuth login error:', err);
+    res.redirect('/?auth_error=facebook');
+  }
+});
+
+// 3) Apple Sign-In (OAuth 2.0 form_post)
+app.get('/api/auth/oauth/apple/start', (req, res) => {
+  const clientId = process.env.APPLE_CLIENT_ID;
+  if (!clientId) {
+    return res.status(501).json({ error: 'Apple Sign-In is not configured yet (add APPLE_CLIENT_ID in .env).' });
+  }
+  const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/apple/callback`;
+  const state = encodeURIComponent(encryptJson({ provider: 'apple', ts: Date.now() }));
+  const url = `https://appleid.apple.com/auth/authorize?${new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code id_token',
+    response_mode: 'form_post',
+    scope: 'name email',
+    state,
+  }).toString()}`;
+  res.json({ authorizationUrl: url });
+});
+
+app.post('/api/auth/oauth/apple/callback', async (req, res) => {
+  try {
+    const idToken = String(req.body?.id_token || '');
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return res.redirect('/?auth_error=apple');
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    const userJson = req.body?.user ? safeJsonParse(String(req.body.user), null) : null;
+    const fullName = userJson?.name
+      ? `${userJson.name.firstName || ''} ${userJson.name.lastName || ''}`.trim()
+      : '';
+    const email = payload.email || (payload.sub ? `apple_${String(payload.sub).slice(0, 12)}@privaterelay.appleid.com` : '');
+    const { token } = await findOrCreateOAuthUser({ email, displayName: fullName || 'Apple User' });
+    res.redirect(`/?auth_token=${encodeURIComponent(token)}&auth_provider=apple`);
+  } catch (err) {
+    console.error('Apple OAuth login error:', err);
+    res.redirect('/?auth_error=apple');
+  }
 });
 
 // ================= WORKSPACE SNAPSHOT =================
