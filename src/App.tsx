@@ -419,7 +419,7 @@ export const App: React.FC = () => {
     pushToast(lang === 'ar' ? 'تمت الموافقة وجدولة المنشور' : 'Post approved & scheduled');
   };
 
-  const handleRejectPost = async (post: SocialPost, note: string) => {
+  const handleRejectPost = async (post: SocialPost, note = '') => {
     if (!ensureSignedIn() || post.id.startsWith('preview-')) return;
     await apiRequest(`/api/posts/${post.id}`, {
       method: 'PATCH',
@@ -439,12 +439,13 @@ export const App: React.FC = () => {
   const handleGenerateAI = async (params: {
     topic: string;
     tone: string;
+    language?: string;
     platforms: PlatformId[];
   }) => {
     if (!ensureSignedIn()) {
-      return { title: '', content: '', hashtags: [], firstComment: '' };
+      return null;
     }
-    return apiRequest<{
+    const res = await apiRequest<{
       title: string;
       content: string;
       hashtags: string[];
@@ -453,10 +454,16 @@ export const App: React.FC = () => {
       method: 'POST',
       body: {
         ...params,
-        language: lang,
+        language: params.language || lang,
         businessName: activeBusiness?.name || 'Novel Social',
       },
     });
+    return {
+      title: res.title || '',
+      content: res.content || '',
+      firstComment: res.firstComment || '',
+      hashtags: Array.isArray(res.hashtags) ? res.hashtags : [],
+    };
   };
 
   const handleReplyInbox = async (item: InboxItem, replyText: string) => {
