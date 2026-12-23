@@ -1,14 +1,11 @@
 name: Auto-Deploy to Self-Hosted VPS
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
   deploy-vps:
     runs-on: ubuntu-latest
-    if: ${{ secrets.VPS_HOST != '' }}
     steps:
       - name: Deploy over SSH to your VPS
         uses: appleboy/ssh-action@v1.2.0

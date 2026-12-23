@@ -8,7 +8,6 @@ on:
 jobs:
   deploy-hostarmada:
     runs-on: ubuntu-latest
-    if: ${{ secrets.HOSTARMADA_HOST != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,20 +44,27 @@ jobs:
             --exclude='node_modules/' \
             --exclude='tmp/' \
             -e "ssh -i ~/.ssh/hostarmada_key -p ${SSH_PORT} -o StrictHostKeyChecking=no" \
-            dist/ public/ server.js app.cjs package.json firebase-applet-config.json \
+            dist server.js app.cjs package.json firebase-applet-config.json \
             "${SSH_USER}@${SSH_HOST}:~/${APP_DIR}/"
 
-      - name: Install runtime deps and restart HostArmada Node.js App
+      - name: Ensure Node.js App, install runtime deps, and restart
         env:
           SSH_HOST: ${{ secrets.HOSTARMADA_HOST }}
           SSH_USER: ${{ secrets.HOSTARMADA_USER }}
           SSH_PORT: ${{ secrets.HOSTARMADA_SSH_PORT || '19199' }}
           APP_DIR: ${{ secrets.HOSTARMADA_APP_DIR || 'yksocial' }}
+          APP_DOMAIN: social.novelallin.com
         run: |
           ssh -i ~/.ssh/hostarmada_key -p "${SSH_PORT}" -o StrictHostKeyChecking=no "${SSH_USER}@${SSH_HOST}" "
             set -e
             cd ~/${APP_DIR}
             ACTIVATE_SCRIPT=\$(ls -1d ~/nodevenv/${APP_DIR}/*/bin/activate 2>/dev/null | tail -n 1 || true)
+            if [ -z \"\${ACTIVATE_SCRIPT}\" ] && command -v cloudlinux-selector >/dev/null 2>&1; then
+              NODE_VER=\$(cloudlinux-selector get --json --interpreter nodejs | grep -oE '\"[0-9]+\\.[0-9]+\\.[0-9]+\"' | tr -d '\"' | sort -V | tail -n 1 || echo '22')
+              NODE_MAJOR=\$(echo \"\${NODE_VER}\" | cut -d. -f1)
+              cloudlinux-selector create --json --interpreter nodejs --version \"\${NODE_MAJOR}\" --app-root \"${APP_DIR}\" --domain \"${APP_DOMAIN}\" --app-uri / --app-mode production --startup-file app.cjs || true
+              ACTIVATE_SCRIPT=\$(ls -1d ~/nodevenv/${APP_DIR}/*/bin/activate 2>/dev/null | tail -n 1 || true)
+            fi
             if [ -n \"\${ACTIVATE_SCRIPT}\" ]; then
               source \"\${ACTIVATE_SCRIPT}\"
             fi
