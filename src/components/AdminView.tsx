@@ -54,7 +54,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [runningCron, setRunningCron] = useState(false);
 
   const [settings, setSettings] = useState<AppSettings>({
-    appName: 'YKsocial',
+    appName: 'Novel Social',
     announcement: '',
     registrationOpen: true,
     maintenanceMode: false,
@@ -84,7 +84,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           if (snap.exists()) {
             const data = snap.data() as Partial<AppSettings>;
             setSettings({
-              appName: data.appName || 'YKsocial',
+              appName: data.appName || 'Novel Social',
               announcement: data.announcement || '',
               registrationOpen: data.registrationOpen !== false,
               maintenanceMode: Boolean(data.maintenanceMode),
@@ -115,7 +115,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       await setDoc(
         doc(db, 'appSettings', 'global'),
         {
-          appName: settings.appName.trim().slice(0, 80) || 'YKsocial',
+          appName: settings.appName.trim().slice(0, 80) || 'Novel Social',
           announcement: settings.announcement.trim().slice(0, 400),
           registrationOpen: settings.registrationOpen,
           maintenanceMode: settings.maintenanceMode,

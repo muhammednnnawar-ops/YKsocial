@@ -2,11 +2,11 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.yksocial.studio',
-  appName: 'YKsocial',
+  appName: 'Novel Social',
   webDir: 'dist',
   android: {
     allowMixedContent: false,
-    backgroundColor: '#F7F6F2',
+    backgroundColor: '#F6F3ED',
     captureInput: true,
     webContentsDebuggingEnabled: false,
   },
@@ -14,7 +14,7 @@ const config: CapacitorConfig = {
     StatusBar: {
       overlaysWebView: false,
       style: 'DARK',
-      backgroundColor: '#F7F6F2',
+      backgroundColor: '#F6F3ED',
     },
   },
 };

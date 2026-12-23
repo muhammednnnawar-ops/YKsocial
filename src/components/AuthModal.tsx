@@ -104,8 +104,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         await signUpWithEmail(fullName.trim(), cleanEmail, password);
         onSuccess(
           isAr
-            ? 'تم إنشاء حسابك بنجاح! مرحباً بك في YKsocial'
-            : 'Account created! Welcome to YKsocial'
+            ? 'تم إنشاء حسابك بنجاح! مرحباً بك في Novel Social'
+            : 'Account created! Welcome to Novel Social'
         );
       } else {
         await signInWithEmail(cleanEmail, password);
@@ -149,13 +149,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       <div className="auth-card-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div className="brand-mark">
-            YK
+            N
             <span className="brand-mark-dot" />
           </div>
           <div>
-            <div className="brand-title">YKsocial</div>
+            <div className="brand-title">Novel Social</div>
             <div className="brand-sub">
-              {isAr ? 'إدارة كل منصات السوشيال ميديا' : 'Multi-Business Social Suite'}
+              {isAr ? 'من Novel • حضور رقمي له اتجاه واضح' : 'by Novel • Digital Presence with Direction'}
             </div>
           </div>
         </div>

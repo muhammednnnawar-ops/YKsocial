@@ -98,12 +98,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="landing-container landing-nav-inner">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div className="brand-mark">
-              YK
+              N
               <span className="brand-mark-dot" />
             </div>
             <div>
-              <div className="brand-title">YKsocial</div>
-              <div className="brand-sub">{isAr ? 'استوديو إدارة السوشيال' : 'Social Command Suite'}</div>
+              <div className="brand-title">Novel Social</div>
+              <div className="brand-sub">
+                {isAr ? 'من شركة Novel للحلول المتكاملة' : 'by Novel Integrated Solutions'}
+              </div>
             </div>
           </div>
 
@@ -111,6 +113,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <a href="#platforms">{isAr ? 'المنصات' : 'Platforms'}</a>
             <a href="#features">{isAr ? 'المميزات' : 'Features'}</a>
             <a href="#mobile-app">{isAr ? 'تطبيق الأندرويد' : 'Android App'}</a>
+            <a href="https://novelallin.com" target="_blank" rel="noopener noreferrer">
+              {isAr ? 'عن Novel' : 'About Novel'}
+            </a>
           </nav>
 
           <div className="landing-nav-actions">
@@ -159,13 +164,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="landing-hero-copy">
             <h1 className="landing-h1">
               {isAr
-                ? 'أدِر كل قنوات السوشيال ميديا لكل بيزنس من لوحة تحكم واحدة'
-                : 'Run every social channel for every business from one workspace'}
+                ? 'فكرة واحدة. ست منصات تتنفّس معها — حضور رقمي له اتجاه واضح.'
+                : 'One idea. Six channels breathing together — digital presence with clear direction.'}
             </h1>
             <p className="landing-lead">
               {isAr
-                ? 'انشر وجدول المحتوى على فيسبوك، إنستجرام، تيك توك، X، لينكدإن، ويوتيوب، وردّ على العملاء، وتابع التحليلات من الموقع أو من تطبيق الأندرويد بسهولة تامة.'
-                : 'Publish, schedule, reply, and analyze across Facebook, Instagram, TikTok, X, LinkedIn, and YouTube — on the web or on Android, with isolated workspaces for every brand.'}
+                ? 'منصة Novel Social تجمع الاستراتيجية، المحتوى، الجدولة، والردود لكل بيزنس تديره في مكان واحد — عبر فيسبوك، إنستجرام، تيك توك، X، لينكدإن، ويوتيوب على الويب والأندرويد.'
+                : 'Novel Social brings strategy, content, scheduling, and unified inbox replies for every brand you run into one focused workspace — across Facebook, Instagram, TikTok, X, LinkedIn, and YouTube.'}
             </p>
 
             <div className="landing-hero-ctas">
@@ -175,7 +180,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 className="btn btn-primary landing-cta-lg"
                 onClick={onOpenSignUp}
               >
-                <span>{isAr ? 'ابدأ مجاناً الآن' : 'Create Free Account'}</span>
+                <span>{isAr ? 'ابدأ مع Novel Social' : 'Start with Novel Social'}</span>
                 <ArrowIcon size={17} />
               </button>
               <button
@@ -194,7 +199,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <CheckCircle2 size={15} /> {isAr ? '6 منصات رئيسية' : '6 Major Networks'}
               </span>
               <span>
-                <CheckCircle2 size={15} /> {isAr ? 'تعدد البيزنس والفرق' : 'Multi-Business Ready'}
+                <CheckCircle2 size={15} /> {isAr ? 'إدارة عدة أنشطة تجارية' : 'Multi-Business Workspaces'}
               </span>
               <button type="button" className="text-link-btn" onClick={onTryPreview}>
                 {isAr ? 'أو جرّب المعاينة السريعة' : 'Or try live preview'}
@@ -208,26 +213,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className="landing-biz-dot" />
                 <strong style={{ fontSize: 13.5 }}>
-                  {isAr ? 'مطعم وكافيه نوار — 6 قنوات متصلة' : 'Nawar Brand Studio — 6 Channels Live'}
+                  {isAr ? 'Novel Studio — 6 قنوات في خطة واحدة' : 'Novel Studio — 6 Channels in One Plan'}
                 </strong>
               </div>
               <span className="status-pill status-connected">
-                {isAr ? 'النشر التلقائي نشط' : 'Auto-Publish On'}
+                {isAr ? 'نَفَس · نبض' : 'Live Sync'}
               </span>
             </div>
 
             <div className="landing-preview-kpis">
               <div className="landing-mini-kpi">
-                <span className="landing-mini-label">{isAr ? 'الوصول الشهري' : 'Monthly Reach'}</span>
-                <strong className="tabular">482.6K</strong>
+                <span className="landing-mini-label">{isAr ? 'المنصات المدعومة' : 'Networks'}</span>
+                <strong className="tabular">6</strong>
               </div>
               <div className="landing-mini-kpi">
-                <span className="landing-mini-label">{isAr ? 'منشورات مجدولة' : 'Scheduled'}</span>
-                <strong className="tabular">24</strong>
+                <span className="landing-mini-label">{isAr ? 'نشر وجدولة' : 'Scheduling'}</span>
+                <strong className="tabular">24/7</strong>
               </div>
               <div className="landing-mini-kpi">
-                <span className="landing-mini-label">{isAr ? 'البيزنس النشط' : 'Businesses'}</span>
-                <strong className="tabular">4</strong>
+                <span className="landing-mini-label">{isAr ? 'تعدد الأنشطة' : 'Brands'}</span>
+                <strong className="tabular">∞</strong>
               </div>
             </div>
 
@@ -240,16 +245,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="landing-preview-post">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>
-                  {isAr ? 'حملة إطلاق الموسم الجديد' : 'New Season Launch Campaign'}
+                  {isAr ? 'تفاصيل متصلة بهوية واحدة' : 'Connected Details, One Brand Voice'}
                 </span>
                 <span className="status-pill status-scheduled">
-                  {isAr ? 'مجدول 8:00 م' : 'Scheduled 8:00 PM'}
+                  {isAr ? 'مجدول تلقائياً' : 'Auto-Scheduled'}
                 </span>
               </div>
               <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                 {isAr
-                  ? 'نشر تلقائي متزامن على إنستجرام وفيسبوك وتيك توك مع كابشن مخصّص لكل منصة وردود ذكية على التعليقات.'
-                  : 'Simultaneous publish to Instagram, Facebook & TikTok with tailored copy and AI inbox replies.'}
+                  ? 'هويتك تظهر بنفس الروح في كل منشور وتعليق وحملة — مع ربط رسمي آمن وتحليلات فعلية لكل بيزنس.'
+                  : 'Your brand voice stays consistent across every post, reply, and campaign — with official OAuth and real analytics.'}
               </p>
             </div>
           </div>
@@ -286,11 +291,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <section id="features" className="landing-section">
         <div className="landing-container">
           <div className="landing-section-head">
-            <h2>{isAr ? 'كل ما تحتاجه لإدارة التسويق باحترافية' : 'Everything you need to run social at scale'}</h2>
+            <h2>{isAr ? 'أنظمة تربط العمل، وأدوات تختصر خطواته' : 'Systems that connect work, tools that save steps'}</h2>
             <p>
               {isAr
-                ? 'مصمّم لوكالات التسويق وأصحاب المشاريع المتعددة للعمل بسرعة على الكمبيوتر والموبايل.'
-                : 'Built for agencies and multi-brand founders with a fast, distraction-free mobile and web workflow.'}
+                ? 'مصمّم لفرق التسويق وأصحاب المشاريع المتعددة بنفس فلسفة Novel: نطاق واضح، تفاصيل متصلة، وتشغيل سلس.'
+                : 'Built with Novel’s integrated philosophy for marketing teams and multi-brand founders across web and mobile.'}
             </p>
           </div>
           <div className="grid-3">
@@ -317,7 +322,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
               <div>
                 <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>
-                  {isAr ? 'تطبيق YKsocial للأندرويد جاهز للتحميل' : 'YKsocial Android App Ready to Install'}
+                  {isAr ? 'تطبيق Novel Social للأندرويد جاهز للتحميل' : 'Novel Social Android App Ready to Install'}
                 </h2>
                 <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
                   {isAr
@@ -349,16 +354,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* Footer */}
       <footer className="landing-footer">
         <div className="landing-container landing-footer-inner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <div className="brand-mark" style={{ width: 30, height: 30, fontSize: 13 }}>
-              YK
+              N
               <span className="brand-mark-dot" />
             </div>
             <span style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
-              © {new Date().getFullYear()} YKsocial — {isAr ? 'جميع الحقوق محفوظة' : 'All rights reserved'}
+              © {new Date().getFullYear()} Novel Social —{' '}
+              {isAr ? 'أحد حلول شركة Novel' : 'A product of Novel'}
             </span>
           </div>
-          <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+            <a
+              href="https://novelallin.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-link-btn"
+            >
+              novelallin.com
+            </a>
+            <a href="mailto:hello@novelallin.com" className="text-link-btn">
+              hello@novelallin.com
+            </a>
             <button type="button" className="text-link-btn" onClick={onOpenSignIn}>
               {isAr ? 'تسجيل الدخول' : 'Sign In'}
             </button>

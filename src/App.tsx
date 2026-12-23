@@ -1134,11 +1134,11 @@ export const App: React.FC = () => {
     <>
       <div className="sidebar-brand">
         <div className="brand-mark">
-          YK
+          N
           <span className="brand-mark-dot" />
         </div>
         <div>
-          <div className="brand-title">YKsocial</div>
+          <div className="brand-title">Novel Social</div>
           <div className="brand-sub">{t.brandSubtitle}</div>
         </div>
       </div>

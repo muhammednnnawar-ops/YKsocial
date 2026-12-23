@@ -20,7 +20,7 @@ class AppErrorBoundary extends React.Component<
     if (this.state.error) {
       return (
         <div style={{ padding: 32, maxWidth: 640, margin: '48px auto', fontFamily: 'sans-serif' }}>
-          <h1 style={{ margin: '0 0 12px' }}>YKsocial</h1>
+          <h1 style={{ margin: '0 0 12px' }}>Novel Social</h1>
           <p style={{ color: '#585f6f', lineHeight: 1.6 }}>
             An unexpected error occurred. Please reload the page.
           </p>

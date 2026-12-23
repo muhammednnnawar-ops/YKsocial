@@ -295,7 +295,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     }}
                   >
                     <strong style={{ display: 'block', fontSize: 11.5, marginBottom: 4 }}>
-                      YKsocial
+                      Novel Social
                     </strong>
                     {activeItem.replyText}
                   </div>

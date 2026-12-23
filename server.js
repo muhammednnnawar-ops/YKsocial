@@ -633,7 +633,7 @@ app.post('/api/ai/generate', requireAuth, async (req, res) => {
     let generated = null;
     if (process.env.GEMINI_API_KEY) {
       try {
-        const prompt = `You are a senior social media strategist for "${businessName || 'YKsocial'}".
+        const prompt = `You are a senior social media strategist for "${businessName || 'Novel Social'}".
 Write a ${tone} social media post in ${language === 'ar' ? 'Arabic' : language === 'bilingual' ? 'Bilingual Arabic and English' : 'English'} about: "${topic.trim()}".
 Target platforms: ${Array.isArray(platforms) ? platforms.join(', ') : 'instagram'}.
 Return strict JSON with keys: {"title": string (<=120 chars), "content": string (<=2000 chars), "firstComment": string (<=400 chars), "hashtags": string[] (5-7 items starting with #)}.`;
@@ -682,7 +682,7 @@ app.post('/api/ai/reply-suggest', requireAuth, async (req, res) => {
 
     if (process.env.GEMINI_API_KEY) {
       try {
-        const prompt = `You are customer care for "${businessName || 'YKsocial'}" on ${platform}.
+        const prompt = `You are customer care for "${businessName || 'Novel Social'}" on ${platform}.
 Incoming message: "${cleanMsg}"
 Return strict JSON: {"sentiment": "positive"|"neutral"|"urgent", "suggestions": [3 concise helpful replies in ${language === 'ar' ? 'Arabic' : 'English'}]}`;
         const ai = await generateWithGemini(prompt);

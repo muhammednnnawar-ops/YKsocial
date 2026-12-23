@@ -90,7 +90,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   const [previewPlatform, setPreviewPlatform] = useState<PlatformId>('instagram');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [hashtagsText, setHashtagsText] = useState('#YKsocial #تسويق_رقمي');
+  const [hashtagsText, setHashtagsText] = useState('#NovelSocial #تسويق_رقمي');
   const [campaign, setCampaign] = useState('');
   const [firstComment, setFirstComment] = useState('');
   const [mediaUrl, setMediaUrl] = useState('');
@@ -626,7 +626,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               </div>
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 700, fontSize: 13.5 }}>
-                  {activeAccount?.displayName || 'YKsocial Official'}
+                  {activeAccount?.displayName || 'Novel Social'}
                 </div>
                 <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                   {activeAccount?.handle || `@yksocial_${previewPlatform}`} ·{' '}
