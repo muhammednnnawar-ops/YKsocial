@@ -7,7 +7,6 @@ import {
   Plus,
   Send,
   Sparkles,
-  TrendingUp,
   Users,
 } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
@@ -79,12 +78,30 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 }) => {
   const totalFollowers = accounts.reduce((acc, a) => acc + (a.followersCount || 0), 0);
   const totalReach = accounts.reduce((acc, a) => acc + (a.monthlyReach || 0), 0);
-  const avgEngagement = accounts.length
-    ? accounts.reduce((acc, a) => acc + (a.engagementRate || 0), 0) / accounts.length
-    : 0;
+  const connectedCount = accounts.filter((a) => a.status === 'connected').length;
+  const publishedPosts = posts.filter((p) => p.status === 'published');
+  const totalImpressions = posts.reduce((acc, p) => acc + (p.metrics?.impressions || 0), 0);
+  const totalInteractions = posts.reduce(
+    (acc, p) =>
+      acc +
+      (p.metrics?.likes || 0) +
+      (p.metrics?.comments || 0) +
+      (p.metrics?.shares || 0),
+    0
+  );
+  const avgEngagement =
+    totalImpressions > 0
+      ? (totalInteractions / totalImpressions) * 100
+      : accounts.length
+        ? accounts.reduce((acc, a) => acc + (a.engagementRate || 0), 0) / accounts.length
+        : 0;
   const scheduledPosts = posts.filter((p) => p.status === 'scheduled');
   const pendingPosts = posts.filter((p) => p.status === 'pending_approval');
   const unreadInboxCount = inbox.filter((i) => i.status === 'unread').length;
+
+  const followerSeries = accounts.map((a) => a.followersCount || 0);
+  const reachSeries = accounts.map((a) => a.monthlyReach || 0);
+  const engSeries = accounts.map((a) => a.engagementRate || 0);
 
   const formatDate = (iso?: string) => {
     if (!iso) return '—';
@@ -107,7 +124,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <h1 className="page-title">{t.overview.title}</h1>
           <p className="page-subtitle">{t.overview.subtitle}</p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="page-header-actions">
           <button
             id="overview-new-post-btn"
             className="btn btn-primary"
@@ -127,7 +144,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       </div>
 
-      {/* KPI Strip */}
+      {/* KPI Strip — 100% Real Data */}
       <section className="kpi-grid" aria-label="KPIs">
         <div className="kpi-card">
           <div className="kpi-label">
@@ -135,11 +152,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <Users size={15} />
           </div>
           <div className="kpi-value tabular">{fmtCompact(totalFollowers)}</div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span className="kpi-delta">
-              <TrendingUp size={13} /> +12.4%
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {lang === 'ar'
+                ? `${connectedCount} من ${accounts.length} قناة متصلة`
+                : `${connectedCount} of ${accounts.length} active`}
             </span>
-            <MiniSparkline points={[42, 48, 45, 53, 60, 64, 71]} color="var(--emerald)" />
+            {followerSeries.length >= 2 && totalFollowers > 0 ? (
+              <MiniSparkline points={followerSeries} color="var(--emerald)" />
+            ) : null}
           </div>
         </div>
 
@@ -149,11 +170,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <ArrowUpRight size={15} />
           </div>
           <div className="kpi-value tabular">{fmtCompact(totalReach)}</div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span className="kpi-delta">
-              <TrendingUp size={13} /> +18.9%
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {lang === 'ar'
+                ? `${publishedPosts.length} منشور منشور`
+                : `${publishedPosts.length} published`}
             </span>
-            <MiniSparkline points={[28, 34, 39, 36, 48, 55, 68]} color="var(--accent)" />
+            {reachSeries.length >= 2 && totalReach > 0 ? (
+              <MiniSparkline points={reachSeries} color="var(--accent)" />
+            ) : null}
           </div>
         </div>
 
@@ -163,11 +188,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <Sparkles size={15} />
           </div>
           <div className="kpi-value tabular">{avgEngagement.toFixed(1)}%</div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span className="kpi-delta">
-              <TrendingUp size={13} /> +1.2%
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {totalInteractions > 0
+                ? `${fmtCompact(totalInteractions)} ${lang === 'ar' ? 'تفاعل فعلي' : 'interactions'}`
+                : lang === 'ar'
+                  ? 'بحسب القنوات المربوطة'
+                  : 'From linked channels'}
             </span>
-            <MiniSparkline points={[4.9, 5.2, 5.1, 5.7, 5.9, 6.0, 6.1]} color="var(--emerald)" />
+            {engSeries.length >= 2 && avgEngagement > 0 ? (
+              <MiniSparkline points={engSeries} color="var(--emerald)" />
+            ) : null}
           </div>
         </div>
 

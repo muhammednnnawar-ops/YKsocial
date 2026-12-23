@@ -22,15 +22,7 @@ function fmtCompact(n: number): string {
   return String(n);
 }
 
-const HEATMAP_HOURS = ['09:00', '12:00', '15:00', '18:00', '20:00', '22:00'];
-const HEATMAP_SCORES = [
-  [35, 58, 62, 81, 92, 74],
-  [44, 65, 70, 88, 95, 78],
-  [52, 72, 68, 84, 91, 80],
-  [49, 75, 73, 90, 98, 85],
-  [60, 78, 82, 94, 99, 89],
-  [42, 61, 76, 86, 93, 88],
-];
+const HEATMAP_HOURS = [9, 12, 15, 18, 20, 22];
 
 export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   t,
@@ -48,14 +40,51 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     0
   );
   const totalClicks = posts.reduce((acc, p) => acc + (p.metrics?.clicks || 0), 0);
-  const avgEng = accounts.length
-    ? accounts.reduce((acc, a) => acc + a.engagementRate, 0) / accounts.length
-    : 0;
+  const avgEng =
+    totalImpressions > 0
+      ? (totalInteractions / totalImpressions) * 100
+      : accounts.length
+        ? accounts.reduce((acc, a) => acc + (a.engagementRate || 0), 0) / accounts.length
+        : 0;
 
   const maxReach = Math.max(...accounts.map((a) => a.monthlyReach || 0), 1);
 
-  const trendSeries = [310, 355, 342, 418, 465, 520, 584];
-  const trendMax = Math.max(...trendSeries);
+  // Build real 7-day activity & impressions trend from actual posts
+  const today = new Date();
+  const last7Days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(today);
+    d.setDate(today.getDate() - (6 - i));
+    const key = d.toISOString().slice(0, 10);
+    const label = new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', {
+      day: 'numeric',
+      month: 'short',
+    }).format(d);
+    return { key, label, value: 0 };
+  });
+
+  for (const post of posts) {
+    const iso = post.publishedAt || post.scheduledAt || post.createdAt;
+    if (!iso) continue;
+    const dayKey = iso.slice(0, 10);
+    const bucket = last7Days.find((b) => b.key === dayKey);
+    if (bucket) {
+      const score =
+        (post.metrics?.impressions || 0) +
+        (post.metrics?.likes || 0) +
+        (post.metrics?.comments || 0) +
+        (post.metrics?.shares || 0);
+      bucket.value += score > 0 ? score : 1;
+    }
+  }
+
+  const trendSeries = last7Days.map((d) => d.value);
+  const hasTrendData = trendSeries.some((v) => v > 0);
+  const trendMax = Math.max(...trendSeries, 1);
+  const firstHalf = trendSeries.slice(0, 3).reduce((a, b) => a + b, 0);
+  const secondHalf = trendSeries.slice(4).reduce((a, b) => a + b, 0);
+  const trendDeltaPct =
+    firstHalf > 0 ? Math.round(((secondHalf - firstHalf) / firstHalf) * 100) : null;
+
   const trendPoints = trendSeries
     .map((val, idx) => {
       const x = 18 + (idx / (trendSeries.length - 1)) * 464;
@@ -64,6 +93,33 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     })
     .join(' ');
   const trendArea = `18,156 ${trendPoints} 482,156`;
+
+  // Build real heatmap from actual posts' timestamps
+  const heatmapMatrix: number[][] = Array.from({ length: 6 }, () => Array(6).fill(0));
+  for (const post of posts) {
+    const iso = post.publishedAt || post.scheduledAt || post.createdAt;
+    if (!iso) continue;
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) continue;
+    const dayIdx = dt.getDay(); // 0=Sun..5=Fri
+    if (dayIdx > 5) continue;
+    const hr = dt.getHours();
+    let bestCol = 0;
+    let bestDiff = 24;
+    HEATMAP_HOURS.forEach((h, idx) => {
+      const diff = Math.abs(hr - h);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestCol = idx;
+      }
+    });
+    const weight =
+      (post.metrics?.likes || 0) +
+      (post.metrics?.comments || 0) +
+      (post.metrics?.shares || 0);
+    heatmapMatrix[dayIdx][bestCol] += weight > 0 ? weight : 1;
+  }
+  const heatmapMax = Math.max(...heatmapMatrix.flat(), 0);
 
   const topPosts = [...posts]
     .sort((a, b) => (b.metrics?.impressions || 0) - (a.metrics?.impressions || 0))
@@ -108,7 +164,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       </div>
 
       {/* Summary KPIs */}
-      <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+      <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">{t.analytics.impressions}</div>
           <div className="kpi-value tabular">{fmtCompact(totalImpressions)}</div>
@@ -132,87 +188,111 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
         <section className="card card-pad">
           <div className="card-header">
             <h2 className="card-title">{t.analytics.growthTrend}</h2>
-            <span className="status-pill status-published">+24.6%</span>
+            {trendDeltaPct !== null ? (
+              <span className={`status-pill ${trendDeltaPct >= 0 ? 'status-published' : 'status-failed'}`}>
+                {trendDeltaPct >= 0 ? `+${trendDeltaPct}%` : `${trendDeltaPct}%`}
+              </span>
+            ) : (
+              <span className="status-pill status-draft">
+                {lang === 'ar' ? 'آخر 7 أيام' : 'Last 7 days'}
+              </span>
+            )}
           </div>
-          <svg
-            viewBox="0 0 500 180"
-            style={{ width: '100%', height: 'auto', display: 'block' }}
-            role="img"
-            aria-label={t.analytics.growthTrend}
-          >
-            <defs>
-              <linearGradient id="ykArea" x1="0" x2="0" y1="0" y2="1">
-                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
-              </linearGradient>
-            </defs>
-            <polygon points={trendArea} fill="url(#ykArea)" />
-            <polyline
-              points={trendPoints}
-              fill="none"
-              stroke="var(--accent)"
-              strokeWidth="3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            {trendSeries.map((val, idx) => {
-              const x = 18 + (idx / (trendSeries.length - 1)) * 464;
-              const y = 148 - (val / trendMax) * 116;
-              return (
-                <g key={idx}>
-                  <circle cx={x} cy={y} r="4.5" fill="var(--bg-surface)" stroke="var(--accent)" strokeWidth="2.5" />
-                  <text
-                    x={x}
-                    y={173}
-                    textAnchor="middle"
-                    fontSize="11"
-                    fill="var(--text-muted)"
-                  >
-                    D{idx + 1}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
+          {hasTrendData ? (
+            <svg
+              viewBox="0 0 500 180"
+              style={{ width: '100%', height: 'auto', display: 'block' }}
+              role="img"
+              aria-label={t.analytics.growthTrend}
+            >
+              <defs>
+                <linearGradient id="ykArea" x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
+                  <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+                </linearGradient>
+              </defs>
+              <polygon points={trendArea} fill="url(#ykArea)" />
+              <polyline
+                points={trendPoints}
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {trendSeries.map((val, idx) => {
+                const x = 18 + (idx / (trendSeries.length - 1)) * 464;
+                const y = 148 - (val / trendMax) * 116;
+                return (
+                  <g key={idx}>
+                    <circle cx={x} cy={y} r="4.5" fill="var(--bg-surface)" stroke="var(--accent)" strokeWidth="2.5" />
+                    <text
+                      x={x}
+                      y={173}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fill="var(--text-muted)"
+                    >
+                      {last7Days[idx].label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          ) : (
+            <p style={{ margin: '24px 0', fontSize: 13.5, color: 'var(--text-muted)', textAlign: 'center' }}>
+              {lang === 'ar'
+                ? 'لا توجد منشورات في آخر 7 أيام بعد — سيظهر الرسم البياني الفعلي تلقائياً فور نشر أو جدولة المحتوى.'
+                : 'No posts in the last 7 days yet — real trend data will appear automatically as you publish.'}
+            </p>
+          )}
         </section>
 
         <section className="card card-pad">
           <div className="card-header">
             <h2 className="card-title">{t.analytics.platformComparison}</h2>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {accounts.map((acc) => {
-              const pct = Math.max(8, Math.round((acc.monthlyReach / maxReach) * 100));
-              const color = PLATFORMS[acc.platform].color;
-              return (
-                <div key={acc.id} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
-                    <PlatformBadge platform={acc.platform} lang={lang} />
-                    <span className="mono" style={{ fontWeight: 600 }}>
-                      {fmtCompact(acc.monthlyReach)} · {acc.engagementRate.toFixed(1)}%
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      height: 8,
-                      borderRadius: 999,
-                      background: 'var(--bg-subtle)',
-                      overflow: 'hidden',
-                    }}
-                  >
+          {accounts.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {accounts.map((acc) => {
+                const pct = Math.max(8, Math.round((acc.monthlyReach / maxReach) * 100));
+                const color = PLATFORMS[acc.platform].color;
+                return (
+                  <div key={acc.id} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+                      <PlatformBadge platform={acc.platform} lang={lang} />
+                      <span className="mono" style={{ fontWeight: 600 }}>
+                        {fmtCompact(acc.monthlyReach)} · {acc.engagementRate.toFixed(1)}%
+                      </span>
+                    </div>
                     <div
                       style={{
-                        width: `${pct}%`,
-                        height: '100%',
+                        height: 8,
                         borderRadius: 999,
-                        background: color === '#1E293B' ? 'var(--text-primary)' : color,
+                        background: 'var(--bg-subtle)',
+                        overflow: 'hidden',
                       }}
-                    />
+                    >
+                      <div
+                        style={{
+                          width: `${pct}%`,
+                          height: '100%',
+                          borderRadius: 999,
+                          background: color === '#1E293B' ? 'var(--text-primary)' : color,
+                        }}
+                      />
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p style={{ margin: '24px 0', fontSize: 13.5, color: 'var(--text-muted)', textAlign: 'center' }}>
+              {lang === 'ar'
+                ? 'اربط قنوات السوشيال ميديا أولاً لعرض مقارنة الأداء الفعلية.'
+                : 'Connect social channels first to compare real platform performance.'}
+            </p>
+          )}
         </section>
       </div>
 
@@ -222,34 +302,43 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           <div className="card-header">
             <h2 className="card-title">{t.analytics.bestTimeHeatmap}</h2>
           </div>
-          <div className="heatmap-grid">
-            <div />
-            {HEATMAP_HOURS.map((hr) => (
-              <div key={hr} className="mono" style={{ textAlign: 'center', fontSize: 11, color: 'var(--text-muted)' }}>
-                {hr}
-              </div>
-            ))}
-            {dayLabels.map((day, rIdx) => (
-              <React.Fragment key={day}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>{day}</div>
-                {HEATMAP_SCORES[rIdx].map((score, cIdx) => {
-                  const alpha = (score / 100) * 0.85;
-                  return (
-                    <div
-                      key={`${rIdx}-${cIdx}`}
-                      className="heatmap-cell mono"
-                      style={{
-                        background: `rgba(217, 78, 42, ${alpha.toFixed(2)})`,
-                        color: score >= 75 ? '#ffffff' : 'var(--text-primary)',
-                      }}
-                    >
-                      {score}
-                    </div>
-                  );
-                })}
-              </React.Fragment>
-            ))}
-          </div>
+          {heatmapMax > 0 ? (
+            <div className="heatmap-grid">
+              <div />
+              {HEATMAP_HOURS.map((hr) => (
+                <div key={hr} className="mono" style={{ textAlign: 'center', fontSize: 11, color: 'var(--text-muted)' }}>
+                  {String(hr).padStart(2, '0')}:00
+                </div>
+              ))}
+              {dayLabels.map((day, rIdx) => (
+                <React.Fragment key={day}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>{day}</div>
+                  {heatmapMatrix[rIdx].map((val, cIdx) => {
+                    const ratio = val / heatmapMax;
+                    const alpha = val > 0 ? Math.max(0.16, ratio * 0.85) : 0.04;
+                    return (
+                      <div
+                        key={`${rIdx}-${cIdx}`}
+                        className="heatmap-cell mono"
+                        style={{
+                          background: `rgba(217, 78, 42, ${alpha.toFixed(2)})`,
+                          color: ratio >= 0.65 ? '#ffffff' : 'var(--text-primary)',
+                        }}
+                      >
+                        {val > 0 ? fmtCompact(val) : '—'}
+                      </div>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </div>
+          ) : (
+            <p style={{ margin: '24px 0', fontSize: 13.5, color: 'var(--text-muted)', textAlign: 'center' }}>
+              {lang === 'ar'
+                ? 'تُحسب خريطة أفضل أوقات النشر تلقائياً من مواعيد وتفاعل منشوراتك الفعلية.'
+                : 'Best-time heatmap builds automatically from your real posts and engagement.'}
+            </p>
+          )}
         </section>
 
         <section className="card card-pad">
