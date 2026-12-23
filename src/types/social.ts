@@ -11,11 +11,26 @@ export type NavSection =
   | 'analytics'
   | 'media'
   | 'channels'
-  | 'team';
+  | 'team'
+  | 'businesses';
+
+export interface Business {
+  id: string;
+  ownerId: string;
+  name: string;
+  industry: string;
+  brandColor: string;
+  timezone: string;
+  website?: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface SocialAccount {
   id: string;
   ownerId: string;
+  businessId?: string;
   platform: PlatformId;
   handle: string;
   displayName: string;
@@ -25,6 +40,7 @@ export interface SocialAccount {
   monthlyReach: number;
   autoPublish: boolean;
   webhookUrl?: string;
+  oauthConnected?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -40,6 +56,7 @@ export interface PostMetrics {
 export interface SocialPost {
   id: string;
   ownerId: string;
+  businessId?: string;
   title: string;
   content: string;
   platforms: PlatformId[];
@@ -60,6 +77,7 @@ export interface SocialPost {
 export interface InboxItem {
   id: string;
   ownerId: string;
+  businessId?: string;
   platform: PlatformId;
   type: 'comment' | 'dm' | 'mention' | 'review';
   senderName: string;
@@ -75,6 +93,7 @@ export interface InboxItem {
 export interface MediaAsset {
   id: string;
   ownerId: string;
+  businessId?: string;
   title: string;
   url: string;
   type: 'image' | 'video';
@@ -87,6 +106,7 @@ export interface MediaAsset {
 export interface TeamMember {
   id: string;
   ownerId: string;
+  businessId?: string;
   name: string;
   email: string;
   role: 'admin' | 'editor' | 'approver' | 'analyst';
@@ -98,6 +118,7 @@ export interface TeamMember {
 export interface ActivityLog {
   id: string;
   ownerId: string;
+  businessId?: string;
   action: string;
   summary: string;
   platforms: PlatformId[];

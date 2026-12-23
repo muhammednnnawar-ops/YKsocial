@@ -1,0 +1,68 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java 17 (required by Capacitor Android Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build web assets for Android
+        env:
+          VITE_API_BASE_URL: ${{ vars.API_BASE_URL || 'https://yksocial-432698209196.europe-west2.run.app' }}
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare downloadable APK
+        run: |
+          mkdir -p release-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/YKsocial.apk
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YKsocial-Android-APK
+          path: release-apk/YKsocial.apk
+          retention-days: 30
+
+      - name: Publish APK to GitHub Release (latest-apk)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: YKsocial Android APK (Latest)
+          body: |
+            Automated Android APK build for **YKsocial** (Multi-Business Bilingual Social Media Studio).
+            Download `YKsocial.apk` below and install it on your Android device (enable "Install from unknown sources" if prompted).
+            You can point the app to your own VPS server anytime from **Channels & OAuth -> Custom Server URL**.
+          files: release-apk/YKsocial.apk
+          make_latest: true

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   addDoc,
@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import {
   BarChart3,
+  Building2,
   CalendarDays,
   ExternalLink,
   FolderKanban,
@@ -31,8 +32,9 @@ import {
   X,
 } from 'lucide-react';
 import { AnalyticsView } from './components/AnalyticsView';
+import { BusinessesView } from './components/BusinessesView';
 import { CalendarView } from './components/CalendarView';
-import { ChannelsView } from './components/ChannelsView';
+import { ChannelsView, type PlatformIntegrationStatus } from './components/ChannelsView';
 import { ComposerView } from './components/ComposerView';
 import { InboxView } from './components/InboxView';
 import { MediaLibraryView } from './components/MediaLibraryView';
@@ -48,6 +50,7 @@ import {
 } from './lib/capacitorBridge';
 import {
   PREVIEW_ACCOUNTS,
+  PREVIEW_BUSINESSES,
   PREVIEW_INBOX,
   PREVIEW_LOGS,
   PREVIEW_MEDIA,
@@ -67,6 +70,7 @@ import {
 } from './lib/firebase';
 import type {
   ActivityLog,
+  Business,
   InboxItem,
   Language,
   MediaAsset,
@@ -94,16 +98,19 @@ export const App: React.FC = () => {
   const [needsExternalSignIn, setNeedsExternalSignIn] = useState(false);
 
   // Live Firestore collections (only populated while authenticated)
+  const [liveBusinesses, setLiveBusinesses] = useState<Business[]>([]);
   const [liveAccounts, setLiveAccounts] = useState<SocialAccount[]>([]);
   const [livePosts, setLivePosts] = useState<SocialPost[]>([]);
   const [liveInbox, setLiveInbox] = useState<InboxItem[]>([]);
   const [liveMedia, setLiveMedia] = useState<MediaAsset[]>([]);
   const [liveTeam, setLiveTeam] = useState<TeamMember[]>([]);
   const [liveLogs, setLiveLogs] = useState<ActivityLog[]>([]);
+  const [integrations, setIntegrations] = useState<PlatformIntegrationStatus[]>([]);
+
+  const [selectedBusinessId, setSelectedBusinessId] = useState<string>('');
   const [seeding, setSeeding] = useState(false);
   const [publishingId, setPublishingId] = useState<string | null>(null);
 
-  // Cross-view handoff state
   const [composerMediaUrl, setComposerMediaUrl] = useState<string | undefined>();
   const [composerDate, setComposerDate] = useState<string | undefined>();
   const [editingPost, setEditingPost] = useState<SocialPost | null>(null);
@@ -117,10 +124,9 @@ export const App: React.FC = () => {
     setToasts((prev) => [...prev.slice(-2), { id, text }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3600);
+    }, 3800);
   }, []);
 
-  // Sync HTML dir, lang, theme & Capacitor Android status bar
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
@@ -131,7 +137,6 @@ export const App: React.FC = () => {
     syncNativeStatusBar(theme);
   }, [theme]);
 
-  // Register Android hardware back button behavior
   useEffect(() => {
     return registerAndroidBackHandler(() => {
       if (mobileDrawerOpen) {
@@ -146,7 +151,7 @@ export const App: React.FC = () => {
     });
   }, [mobileDrawerOpen, section]);
 
-  // Auth & scoped real-time Firestore listeners (zero unauthenticated reads)
+  // Scoped real-time Firestore listeners (zero unauthenticated reads)
   useEffect(() => {
     let unsubs: Unsubscribe[] = [];
     const clearListeners = () => {
@@ -160,24 +165,46 @@ export const App: React.FC = () => {
       setAuthReady(true);
 
       if (!nextUser) {
+        setLiveBusinesses([]);
         setLiveAccounts([]);
         setLivePosts([]);
         setLiveInbox([]);
         setLiveMedia([]);
         setLiveTeam([]);
         setLiveLogs([]);
+        setIntegrations([]);
         return;
       }
 
       setNeedsExternalSignIn(false);
       const uid = nextUser.uid;
 
+      // Load server integration status
+      getAuthHeaders()
+        .then((headers) => fetch(`${getApiBaseUrl()}/api/integrations/status`, { headers }))
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.platforms) setIntegrations(data.platforms);
+        })
+        .catch(() => {});
+
       unsubs.push(
+        onSnapshot(
+          query(collection(db, 'businesses'), where('ownerId', '==', uid)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<Business, 'id'>) }))
+              .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+            setLiveBusinesses(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'businesses')
+        ),
         onSnapshot(
           query(collection(db, 'socialAccounts'), where('ownerId', '==', uid)),
           (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialAccount, 'id'>) }));
-            setLiveAccounts(list);
+            setLiveAccounts(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialAccount, 'id'>) }))
+            );
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'socialAccounts')
         ),
@@ -214,8 +241,9 @@ export const App: React.FC = () => {
         onSnapshot(
           query(collection(db, 'teamMembers'), where('ownerId', '==', uid)),
           (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeamMember, 'id'>) }));
-            setLiveTeam(list);
+            setLiveTeam(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeamMember, 'id'>) }))
+            );
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'teamMembers')
         ),
@@ -237,6 +265,39 @@ export const App: React.FC = () => {
       unsubAuth();
     };
   }, []);
+
+  // Multi-Business resolution & filtering
+  const allBusinesses = user ? liveBusinesses : PREVIEW_BUSINESSES;
+  const allAccounts = user ? liveAccounts : PREVIEW_ACCOUNTS;
+  const allPosts = user ? livePosts : PREVIEW_POSTS;
+  const allInbox = user ? liveInbox : PREVIEW_INBOX;
+  const allMedia = user ? liveMedia : PREVIEW_MEDIA;
+  const allTeam = user ? liveTeam : PREVIEW_TEAM;
+  const allLogs = user ? liveLogs : PREVIEW_LOGS;
+
+  const activeBusiness = useMemo(() => {
+    if (!allBusinesses.length) return null;
+    return allBusinesses.find((b) => b.id === selectedBusinessId) || allBusinesses[0];
+  }, [allBusinesses, selectedBusinessId]);
+
+  const activeBusinessId = activeBusiness?.id || '';
+  const isFirstBusiness = Boolean(allBusinesses[0] && allBusinesses[0].id === activeBusinessId);
+
+  const belongsToActive = useCallback(
+    (item: { businessId?: string }) => {
+      if (!activeBusinessId) return true;
+      if (item.businessId) return item.businessId === activeBusinessId;
+      return isFirstBusiness;
+    },
+    [activeBusinessId, isFirstBusiness]
+  );
+
+  const accounts = useMemo(() => allAccounts.filter(belongsToActive), [allAccounts, belongsToActive]);
+  const posts = useMemo(() => allPosts.filter(belongsToActive), [allPosts, belongsToActive]);
+  const inbox = useMemo(() => allInbox.filter(belongsToActive), [allInbox, belongsToActive]);
+  const mediaAssets = useMemo(() => allMedia.filter(belongsToActive), [allMedia, belongsToActive]);
+  const teamMembers = useMemo(() => allTeam.filter(belongsToActive), [allTeam, belongsToActive]);
+  const activityLogs = useMemo(() => allLogs.filter(belongsToActive), [allLogs, belongsToActive]);
 
   const ensureSignedIn = useCallback(async (): Promise<User | null> => {
     if (auth.currentUser) return auth.currentUser;
@@ -270,11 +331,59 @@ export const App: React.FC = () => {
         throw new Error(data.error || 'Failed to initialize workspace');
       }
       triggerHaptic(false);
-      pushToast(lang === 'ar' ? 'تمت تهيئة مساحة العمل بنجاح!' : 'Starter workspace synced!');
+      pushToast(lang === 'ar' ? 'تمت تهيئة 2 بيزنس بجميع القنوات بنجاح!' : 'Starter businesses synced!');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Error');
     } finally {
       setSeeding(false);
+    }
+  };
+
+  const handleCreateBusiness = async (payload: {
+    name: string;
+    industry: string;
+    brandColor: string;
+    timezone: string;
+    website?: string;
+    description?: string;
+  }) => {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) return;
+    const now = new Date().toISOString();
+    try {
+      const docData: Record<string, unknown> = {
+        ownerId: activeUser.uid,
+        name: payload.name,
+        industry: payload.industry,
+        brandColor: payload.brandColor,
+        timezone: payload.timezone,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (payload.website) docData.website = payload.website;
+      if (payload.description) docData.description = payload.description;
+      const created = await addDoc(collection(db, 'businesses'), docData);
+      setSelectedBusinessId(created.id);
+      triggerHaptic(false);
+      pushToast(
+        lang === 'ar'
+          ? `تم إنشاء البيزنس "${payload.name}" والتبديل إليه`
+          : `Created & switched to "${payload.name}"`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'businesses');
+    }
+  };
+
+  const handleDeleteBusiness = async (id: string) => {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser || id.startsWith('preview-')) return;
+    try {
+      await deleteDoc(doc(db, 'businesses', id));
+      if (selectedBusinessId === id) setSelectedBusinessId('');
+      pushToast(lang === 'ar' ? 'تم حذف البيزنس' : 'Business removed');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `businesses/${id}`);
     }
   };
 
@@ -329,6 +438,9 @@ export const App: React.FC = () => {
           createdAt: now,
           updatedAt: now,
         };
+        if (activeBusinessId && !activeBusinessId.startsWith('preview-')) {
+          newDoc.businessId = activeBusinessId;
+        }
         if (payload.scheduledAt) newDoc.scheduledAt = payload.scheduledAt;
         if (payload.mediaUrl) newDoc.mediaUrl = payload.mediaUrl;
         if (payload.campaign) newDoc.campaign = payload.campaign;
@@ -359,7 +471,7 @@ export const App: React.FC = () => {
       } else {
         triggerHaptic(true);
         pushToast(
-          lang === 'ar' ? 'تم حفظ المنشور في مساحة عملك' : 'Post saved to your workspace'
+          lang === 'ar' ? 'تم حفظ المنشور في مساحة البيزنس' : 'Post saved to business workspace'
         );
       }
     } catch (err) {
@@ -377,8 +489,8 @@ export const App: React.FC = () => {
     if (post.id.startsWith('preview-')) {
       pushToast(
         lang === 'ar'
-          ? 'اضغط "تهيئة بيانات تجريبية شاملة" أولاً للعمل على بياناتك الحقيقية'
-          : 'Click "Load Starter Workspace" first to publish your own live posts'
+          ? 'اضغط "تهيئة بيانات تجريبية" أولاً للعمل على بياناتك الحقيقية'
+          : 'Click "Load Starter Pack" first to publish your own live posts'
       );
       return;
     }
@@ -413,7 +525,11 @@ export const App: React.FC = () => {
       const resp = await fetch(`${getApiBaseUrl()}/api/ai/generate`, {
         method: 'POST',
         headers,
-        body: JSON.stringify(input),
+        body: JSON.stringify({
+          ...input,
+          businessId: activeBusinessId.startsWith('preview-') ? '' : activeBusinessId,
+          businessName: activeBusiness?.name || '',
+        }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || 'AI Studio error');
@@ -423,6 +539,102 @@ export const App: React.FC = () => {
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'AI generation failed');
       return null;
+    }
+  };
+
+  const handleSuggestReplies = async (item: InboxItem): Promise<string[]> => {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) return [];
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch(`${getApiBaseUrl()}/api/ai/reply-suggest`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          message: item.message,
+          platform: item.platform,
+          businessName: activeBusiness?.name || '',
+          language: lang,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || 'AI error');
+      return Array.isArray(data.suggestions) ? data.suggestions : [];
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Suggestion error');
+      return [];
+    }
+  };
+
+  const handleStartOAuth = async (platform: PlatformId) => {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) return;
+    try {
+      const headers = await getAuthHeaders();
+      const bizParam = activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '';
+      const resp = await fetch(
+        `${getApiBaseUrl()}/api/oauth/${platform}/start?businessId=${encodeURIComponent(bizParam)}`,
+        { headers }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        pushToast(data.error || 'Configure OAuth credentials on your server .env first');
+        return;
+      }
+      if (data.authorizationUrl) {
+        window.open(data.authorizationUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'OAuth error');
+    }
+  };
+
+  const handleRunScheduler = async () => {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) return;
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch(`${getApiBaseUrl()}/api/cron/publish-due`, {
+        method: 'POST',
+        headers,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || 'Scheduler error');
+      pushToast(
+        lang === 'ar'
+          ? `تم فحص الجدولة: تم نشر ${data.count || 0} منشورات مستحقة`
+          : `Scheduler checked: ${data.count || 0} due posts published`
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Scheduler error');
+    }
+  };
+
+  const handleUploadMediaFile = async (payload: {
+    dataUrl: string;
+    title: string;
+    folder: string;
+    aspectRatio: string;
+    tags: string[];
+  }) => {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) return;
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch(`${getApiBaseUrl()}/api/media/upload`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          ...payload,
+          businessId: activeBusinessId.startsWith('preview-') ? '' : activeBusinessId,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || 'Upload failed');
+      triggerHaptic(false);
+      pushToast(lang === 'ar' ? 'تم رفع الصورة وحفظها في المكتبة!' : 'Image uploaded to library!');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Upload failed');
     }
   };
 
@@ -504,12 +716,16 @@ export const App: React.FC = () => {
     const activeUser = await ensureSignedIn();
     if (!activeUser) return;
     try {
-      await addDoc(collection(db, 'inboxItems'), {
+      const docData: Record<string, unknown> = {
         ...payload,
         ownerId: activeUser.uid,
         status: 'unread',
         createdAt: new Date().toISOString(),
-      });
+      };
+      if (activeBusinessId && !activeBusinessId.startsWith('preview-')) {
+        docData.businessId = activeBusinessId;
+      }
+      await addDoc(collection(db, 'inboxItems'), docData);
       pushToast(lang === 'ar' ? 'تم تسجيل الرسالة في الصندوق الموحد' : 'Message added to inbox');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'inboxItems');
@@ -527,11 +743,15 @@ export const App: React.FC = () => {
     const activeUser = await ensureSignedIn();
     if (!activeUser) return;
     try {
-      await addDoc(collection(db, 'mediaAssets'), {
+      const docData: Record<string, unknown> = {
         ...payload,
         ownerId: activeUser.uid,
         createdAt: new Date().toISOString(),
-      });
+      };
+      if (activeBusinessId && !activeBusinessId.startsWith('preview-')) {
+        docData.businessId = activeBusinessId;
+      }
+      await addDoc(collection(db, 'mediaAssets'), docData);
       pushToast(lang === 'ar' ? 'تمت إضافة الملف إلى المكتبة' : 'Media asset saved');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'mediaAssets');
@@ -561,7 +781,7 @@ export const App: React.FC = () => {
     if (!activeUser) return;
     const now = new Date().toISOString();
     try {
-      await addDoc(collection(db, 'socialAccounts'), {
+      const docData: Record<string, unknown> = {
         ownerId: activeUser.uid,
         platform: payload.platform,
         displayName: payload.displayName,
@@ -572,10 +792,15 @@ export const App: React.FC = () => {
         monthlyReach: Math.max(payload.followersCount * 3, 25000),
         autoPublish: payload.autoPublish,
         webhookUrl: payload.webhookUrl,
+        oauthConnected: false,
         createdAt: now,
         updatedAt: now,
-      });
-      pushToast(lang === 'ar' ? 'تم ربط القناة بنجاح' : 'Channel connected');
+      };
+      if (activeBusinessId && !activeBusinessId.startsWith('preview-')) {
+        docData.businessId = activeBusinessId;
+      }
+      await addDoc(collection(db, 'socialAccounts'), docData);
+      pushToast(lang === 'ar' ? 'تم ربط القناة بالبيزنس النشط بنجاح' : 'Channel connected to active business');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'socialAccounts');
     }
@@ -627,12 +852,16 @@ export const App: React.FC = () => {
     const activeUser = await ensureSignedIn();
     if (!activeUser) return;
     try {
-      await addDoc(collection(db, 'teamMembers'), {
+      const docData: Record<string, unknown> = {
         ...payload,
         ownerId: activeUser.uid,
         status: 'invited',
         createdAt: new Date().toISOString(),
-      });
+      };
+      if (activeBusinessId && !activeBusinessId.startsWith('preview-')) {
+        docData.businessId = activeBusinessId;
+      }
+      await addDoc(collection(db, 'teamMembers'), docData);
       pushToast(lang === 'ar' ? 'تم إرسال دعوة العضو الجديد' : 'Team member invited');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'teamMembers');
@@ -650,22 +879,15 @@ export const App: React.FC = () => {
     }
   };
 
-  // Display preview data while unauthenticated; strictly live Firestore data once signed in
-  const accounts = user ? liveAccounts : PREVIEW_ACCOUNTS;
-  const posts = user ? livePosts : PREVIEW_POSTS;
-  const inbox = user ? liveInbox : PREVIEW_INBOX;
-  const mediaAssets = user ? liveMedia : PREVIEW_MEDIA;
-  const teamMembers = user ? liveTeam : PREVIEW_TEAM;
-  const activityLogs = user ? liveLogs : PREVIEW_LOGS;
-
   const unreadCount = inbox.filter((i) => i.status === 'unread').length;
   const pendingApprovalCount = posts.filter((p) => p.status === 'pending_approval').length;
   const isWorkspaceEmpty = Boolean(
-    user && liveAccounts.length === 0 && livePosts.length === 0 && liveInbox.length === 0
+    user && liveBusinesses.length === 0 && liveAccounts.length === 0 && livePosts.length === 0
   );
 
   const navItems: { id: NavSection; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard size={18} /> },
+    { id: 'businesses', label: t.nav.businesses, icon: <Building2 size={18} />, badge: allBusinesses.length || undefined },
     { id: 'composer', label: t.nav.composer, icon: <PenSquare size={18} /> },
     { id: 'calendar', label: t.nav.calendar, icon: <CalendarDays size={18} /> },
     { id: 'inbox', label: t.nav.inbox, icon: <Inbox size={18} />, badge: unreadCount || undefined },
@@ -684,6 +906,46 @@ export const App: React.FC = () => {
     triggerHaptic(true);
     setSection(next);
     setMobileDrawerOpen(false);
+  };
+
+  const renderBusinessSwitcher = () => {
+    if (!allBusinesses.length) return null;
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span
+          style={{
+            width: 10,
+            height: 10,
+            borderRadius: '50%',
+            background: activeBusiness?.brandColor || 'var(--accent)',
+            flexShrink: 0,
+          }}
+        />
+        <select
+          id="business-switcher-select"
+          className="select"
+          style={{
+            padding: '6px 10px',
+            fontSize: 13,
+            fontWeight: 700,
+            minWidth: 165,
+            maxWidth: 230,
+          }}
+          value={activeBusinessId}
+          aria-label={t.businesses.activeLabel}
+          onChange={(e) => {
+            triggerHaptic(true);
+            setSelectedBusinessId(e.target.value);
+          }}
+        >
+          {allBusinesses.map((biz) => (
+            <option key={biz.id} value={biz.id}>
+              {biz.name}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
   };
 
   const renderSidebarNav = () => (
@@ -771,10 +1033,8 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
-      {/* Desktop Sidebar */}
       <aside className="sidebar">{renderSidebarNav()}</aside>
 
-      {/* Main Content */}
       <div className="main-area">
         <header className="topbar">
           <div className="topbar-left">
@@ -786,12 +1046,8 @@ export const App: React.FC = () => {
               >
                 <Menu size={18} />
               </button>
-              <div className="brand-mark" style={{ width: 30, height: 30, fontSize: 13 }}>
-                YK
-                <span className="brand-mark-dot" />
-              </div>
-              <strong style={{ fontSize: 15 }}>YKsocial</strong>
             </div>
+            {renderBusinessSwitcher()}
           </div>
 
           <div className="topbar-actions">
@@ -828,7 +1084,6 @@ export const App: React.FC = () => {
         </header>
 
         <main className="page-container">
-          {/* Embedded preview / popup blocked fallback link */}
           {needsExternalSignIn || (!user && isEmbeddedPreview()) ? (
             <div role="alert" className="banner banner-warning">
               <span style={{ fontSize: 13.5 }}>{t.banners.signInPopupBlocked}</span>
@@ -845,7 +1100,6 @@ export const App: React.FC = () => {
             </div>
           ) : null}
 
-          {/* Unauthenticated Preview Banner */}
           {!user && authReady ? (
             <div className="banner banner-accent">
               <div style={{ flex: 1, minWidth: 220 }}>
@@ -862,7 +1116,6 @@ export const App: React.FC = () => {
             </div>
           ) : null}
 
-          {/* Authenticated First-Time Empty Workspace Seeder */}
           {isWorkspaceEmpty ? (
             <div className="banner banner-accent">
               <div style={{ flex: 1, minWidth: 220 }}>
@@ -885,7 +1138,6 @@ export const App: React.FC = () => {
             </div>
           ) : null}
 
-          {/* Active Workspace Module */}
           {section === 'overview' && (
             <OverviewView
               t={t}
@@ -898,6 +1150,23 @@ export const App: React.FC = () => {
               onApprovePost={handleApprovePost}
               onPublishPost={handlePublishExistingPost}
               publishingId={publishingId}
+            />
+          )}
+
+          {section === 'businesses' && (
+            <BusinessesView
+              t={t}
+              businesses={allBusinesses}
+              activeBusinessId={activeBusinessId}
+              allAccounts={allAccounts}
+              allPosts={allPosts}
+              allInbox={allInbox}
+              onSelectBusiness={(id) => {
+                setSelectedBusinessId(id);
+                pushToast(lang === 'ar' ? 'تم التبديل للبيزنس بنجاح' : 'Switched active business');
+              }}
+              onCreateBusiness={handleCreateBusiness}
+              onDeleteBusiness={handleDeleteBusiness}
             />
           )}
 
@@ -947,6 +1216,7 @@ export const App: React.FC = () => {
               items={inbox}
               onReply={handleReplyInbox}
               onArchive={handleArchiveInbox}
+              onSuggestReplies={handleSuggestReplies}
               onCreateMessage={handleCreateInboxItem}
             />
           )}
@@ -964,6 +1234,7 @@ export const App: React.FC = () => {
                 navigate('composer');
               }}
               onAddAsset={handleAddMedia}
+              onUploadFile={handleUploadMediaFile}
               onDeleteAsset={handleDeleteMedia}
             />
           )}
@@ -973,10 +1244,24 @@ export const App: React.FC = () => {
               t={t}
               lang={lang}
               accounts={accounts}
+              integrations={integrations}
               onAddChannel={handleAddChannel}
+              onStartOAuth={handleStartOAuth}
+              onRunScheduler={handleRunScheduler}
               onToggleStatus={handleToggleChannelStatus}
               onToggleAutoPublish={handleToggleAutoPublish}
               onDeleteChannel={handleDeleteChannel}
+              onSaveServerUrl={(url) =>
+                pushToast(
+                  url
+                    ? lang === 'ar'
+                      ? `تم حفظ رابط السيرفر: ${url}`
+                      : `Server URL saved: ${url}`
+                    : lang === 'ar'
+                      ? 'تم الرجوع للسيرفر الافتراضي'
+                      : 'Reset to default server'
+                )
+              }
             />
           )}
 
@@ -1012,11 +1297,11 @@ export const App: React.FC = () => {
           <span>{t.nav.composer}</span>
         </button>
         <button
-          className={`mobile-tab ${section === 'calendar' ? 'active' : ''}`}
-          onClick={() => navigate('calendar')}
+          className={`mobile-tab ${section === 'businesses' ? 'active' : ''}`}
+          onClick={() => navigate('businesses')}
         >
-          <CalendarDays size={20} />
-          <span>{t.nav.calendar}</span>
+          <Building2 size={20} />
+          <span>{t.nav.businesses}</span>
         </button>
         <button
           className={`mobile-tab ${section === 'inbox' ? 'active' : ''}`}
@@ -1027,7 +1312,7 @@ export const App: React.FC = () => {
         </button>
         <button
           className={`mobile-tab ${
-            ['analytics', 'media', 'channels', 'team'].includes(section) ? 'active' : ''
+            ['calendar', 'analytics', 'media', 'channels', 'team'].includes(section) ? 'active' : ''
           }`}
           onClick={() => setMobileDrawerOpen(true)}
         >
@@ -1036,7 +1321,6 @@ export const App: React.FC = () => {
         </button>
       </nav>
 
-      {/* Mobile Drawer */}
       {mobileDrawerOpen ? (
         <div className="mobile-drawer-backdrop" onClick={() => setMobileDrawerOpen(false)}>
           <div className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
@@ -1054,7 +1338,6 @@ export const App: React.FC = () => {
         </div>
       ) : null}
 
-      {/* Toasts */}
       {toasts.length > 0 ? (
         <div className="toast-stack" role="status" aria-live="polite">
           {toasts.map((toast) => (

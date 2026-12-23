@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
-import { Pause, Play, Plus, Smartphone, Trash2 } from 'lucide-react';
+import { Clock, ExternalLink, Pause, Play, Plus, Server, Smartphone, Trash2 } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
-import { getRuntimePlatform } from '../lib/capacitorBridge';
+import {
+  getCustomServerUrl,
+  getRuntimePlatform,
+  setCustomServerUrl,
+} from '../lib/capacitorBridge';
 import {
   PLATFORM_LIST,
   type Language,
@@ -10,10 +14,19 @@ import {
 } from '../types/social';
 import { PlatformBadge } from './PlatformBadge';
 
+export interface PlatformIntegrationStatus {
+  platform: PlatformId;
+  oauthConfigured: boolean;
+  envVars: string[];
+  callbackUrl: string;
+  webhookEndpoint: string;
+}
+
 interface ChannelsViewProps {
   t: TranslationBundle;
   lang: Language;
   accounts: SocialAccount[];
+  integrations: PlatformIntegrationStatus[];
   onAddChannel: (payload: {
     platform: PlatformId;
     displayName: string;
@@ -22,19 +35,26 @@ interface ChannelsViewProps {
     autoPublish: boolean;
     webhookUrl: string;
   }) => Promise<void>;
+  onStartOAuth: (platform: PlatformId) => Promise<void>;
+  onRunScheduler: () => Promise<void>;
   onToggleStatus: (acc: SocialAccount) => Promise<void>;
   onToggleAutoPublish: (acc: SocialAccount) => Promise<void>;
   onDeleteChannel: (id: string) => Promise<void>;
+  onSaveServerUrl: (url: string) => void;
 }
 
 export const ChannelsView: React.FC<ChannelsViewProps> = ({
   t,
   lang,
   accounts,
+  integrations,
   onAddChannel,
+  onStartOAuth,
+  onRunScheduler,
   onToggleStatus,
   onToggleAutoPublish,
   onDeleteChannel,
+  onSaveServerUrl,
 }) => {
   const [showAdd, setShowAdd] = useState(false);
   const [platform, setPlatform] = useState<PlatformId>('instagram');
@@ -43,6 +63,8 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   const [followers, setFollowers] = useState('12500');
   const [autoPublish, setAutoPublish] = useState(true);
   const [webhookUrl, setWebhookUrl] = useState('');
+  const [serverInput, setServerInput] = useState(() => getCustomServerUrl());
+  const [runningCron, setRunningCron] = useState(false);
 
   const runtime = getRuntimePlatform();
 
@@ -63,6 +85,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
     setShowAdd(false);
   };
 
+  const handleServerSave = () => {
+    setCustomServerUrl(serverInput);
+    onSaveServerUrl(serverInput.trim());
+  };
+
   return (
     <>
       <div className="page-header">
@@ -70,11 +97,29 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           <h1 className="page-title">{t.channels.title}</h1>
           <p className="page-subtitle">{t.channels.subtitle}</p>
         </div>
-        <button id="channels-add-btn" className="btn btn-primary" onClick={() => setShowAdd(true)}>
-          <Plus size={15} /> {t.actions.addChannel}
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            id="channels-run-scheduler-btn"
+            className="btn btn-secondary"
+            disabled={runningCron}
+            onClick={async () => {
+              setRunningCron(true);
+              try {
+                await onRunScheduler();
+              } finally {
+                setRunningCron(false);
+              }
+            }}
+          >
+            <Clock size={15} /> {runningCron ? '...' : t.actions.runScheduler}
+          </button>
+          <button id="channels-add-btn" className="btn btn-primary" onClick={() => setShowAdd(true)}>
+            <Plus size={15} /> {t.actions.addChannel}
+          </button>
+        </div>
       </div>
 
+      {/* Connected Channels */}
       <div className="grid-3">
         {accounts.map((acc) => (
           <article key={acc.id} className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -134,35 +179,105 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         ))}
       </div>
 
-      {/* Android App Sync Info Card */}
-      <section className="card card-pad" style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-        <div
-          style={{
-            width: 44,
-            height: 44,
-            borderRadius: 12,
-            background: 'var(--emerald-soft)',
-            color: 'var(--emerald)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <Smartphone size={22} />
+      {/* Official OAuth 2.0 & Webhooks Connectors */}
+      <section className="card card-pad">
+        <div className="card-header">
+          <h2 className="card-title">{t.channels.oauthSectionTitle}</h2>
         </div>
-        <div style={{ flex: 1, minWidth: 220 }}>
-          <h2 className="card-title" style={{ marginBottom: 4 }}>
-            {t.channels.androidSectionTitle}
-          </h2>
-          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)' }}>
-            {t.channels.androidSectionDesc}
-          </p>
+        <div className="grid-3">
+          {PLATFORM_LIST.map((pl) => {
+            const info = integrations.find((i) => i.platform === pl.id);
+            const ready = Boolean(info?.oauthConfigured);
+            return (
+              <div
+                key={pl.id}
+                style={{
+                  padding: 14,
+                  borderRadius: 12,
+                  border: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-canvas)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <PlatformBadge platform={pl.id} lang={lang} />
+                  <span className={`status-pill ${ready ? 'status-connected' : 'status-scheduled'}`}>
+                    {ready ? t.channels.oauthReady : t.channels.oauthNeedsEnv}
+                  </span>
+                </div>
+                {info ? (
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                    {info.envVars.join(' / ')}
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onStartOAuth(pl.id)}
+                >
+                  <ExternalLink size={13} /> {t.actions.connectOAuth}
+                </button>
+              </div>
+            );
+          })}
         </div>
-        <span className="status-pill status-connected">
-          {runtime === 'android' ? t.banners.androidReady : t.banners.webMode}
-        </span>
       </section>
+
+      {/* Custom Server URL & Android Sync */}
+      <div className="grid-2">
+        <section className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Server size={18} style={{ color: 'var(--accent)' }} />
+            <h2 className="card-title">{t.channels.serverUrlTitle}</h2>
+          </div>
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+            {t.channels.serverUrlDesc}
+          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              id="custom-server-url-input"
+              className="input mono"
+              value={serverInput}
+              onChange={(e) => setServerInput(e.target.value)}
+              placeholder={t.channels.serverUrlPlaceholder}
+            />
+            <button className="btn btn-primary btn-sm" onClick={handleServerSave}>
+              {t.actions.save}
+            </button>
+          </div>
+        </section>
+
+        <section className="card card-pad" style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <div
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 12,
+              background: 'var(--emerald-soft)',
+              color: 'var(--emerald)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <Smartphone size={22} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <h2 className="card-title" style={{ marginBottom: 4 }}>
+              {t.channels.androidSectionTitle}
+            </h2>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
+              {t.channels.androidSectionDesc}
+            </p>
+          </div>
+          <span className="status-pill status-connected">
+            {runtime === 'android' ? t.banners.androidReady : t.banners.webMode}
+          </span>
+        </section>
+      </div>
 
       {showAdd ? (
         <div className="modal-backdrop" onClick={() => setShowAdd(false)}>
@@ -222,7 +337,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   className="input"
                   value={webhookUrl}
                   onChange={(e) => setWebhookUrl(e.target.value)}
-                  placeholder="https://hooks.example.com/..."
+                  placeholder="https://hook.eu2.make.com/..."
                   maxLength={300}
                 />
               </label>

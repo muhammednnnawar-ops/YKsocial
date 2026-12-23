@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Folder, Plus, Send, Trash2 } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Folder, Plus, Send, Trash2, Upload } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
 import type { MediaAsset } from '../types/social';
 
@@ -15,6 +15,13 @@ interface MediaLibraryViewProps {
     aspectRatio: string;
     tags: string[];
   }) => Promise<void>;
+  onUploadFile: (payload: {
+    dataUrl: string;
+    title: string;
+    folder: string;
+    aspectRatio: string;
+    tags: string[];
+  }) => Promise<void>;
   onDeleteAsset: (assetId: string) => Promise<void>;
 }
 
@@ -23,6 +30,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   assets,
   onUseAsset,
   onAddAsset,
+  onUploadFile,
   onDeleteAsset,
 }) => {
   const [folderFilter, setFolderFilter] = useState<string>('all');
@@ -33,6 +41,8 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   const [type, setType] = useState<MediaAsset['type']>('image');
   const [aspectRatio, setAspectRatio] = useState('16:9');
   const [tagsText, setTagsText] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const folders = useMemo(() => {
     const set = new Set<string>();
@@ -42,6 +52,31 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
 
   const filtered =
     folderFilter === 'all' ? assets : assets.filter((a) => a.folder === folderFilter);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) return;
+    setUploading(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read file'));
+        reader.readAsDataURL(file);
+      });
+      await onUploadFile({
+        dataUrl,
+        title: file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Uploaded Image',
+        folder: folderFilter === 'all' ? 'Uploads' : folderFilter,
+        aspectRatio: '16:9',
+        tags: ['upload'],
+      });
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,12 +107,29 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
           <h1 className="page-title">{t.media.title}</h1>
           <p className="page-subtitle">{t.media.subtitle}</p>
         </div>
-        <button id="media-add-btn" className="btn btn-primary" onClick={() => setShowModal(true)}>
-          <Plus size={15} /> {t.actions.addMedia}
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/gif"
+            style={{ display: 'none' }}
+            onChange={handleFileChange}
+          />
+          <button
+            id="media-upload-device-btn"
+            className="btn btn-primary"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={15} /> {uploading ? '...' : t.actions.uploadDevice}
+          </button>
+          <button id="media-add-btn" className="btn btn-secondary" onClick={() => setShowModal(true)}>
+            <Plus size={15} /> {t.actions.addMedia}
+          </button>
+        </div>
       </div>
 
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <button
           className={`chip chip-btn ${folderFilter === 'all' ? 'selected' : ''}`}
           onClick={() => setFolderFilter('all')}
@@ -93,6 +145,9 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
             <Folder size={13} /> {f}
           </button>
         ))}
+        <span style={{ marginInlineStart: 'auto', fontSize: 12, color: 'var(--text-muted)' }}>
+          {t.media.uploadHint}
+        </span>
       </div>
 
       <div className="media-grid">

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Archive, MessageSquarePlus, Search, Send } from 'lucide-react';
+import { Archive, MessageSquarePlus, Search, Send, Sparkles } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
 import {
   PLATFORM_LIST,
@@ -15,6 +15,7 @@ interface InboxViewProps {
   items: InboxItem[];
   onReply: (item: InboxItem, replyText: string) => Promise<void>;
   onArchive: (item: InboxItem) => Promise<void>;
+  onSuggestReplies: (item: InboxItem) => Promise<string[]>;
   onCreateMessage: (payload: {
     platform: PlatformId;
     type: InboxItem['type'];
@@ -31,6 +32,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   items,
   onReply,
   onArchive,
+  onSuggestReplies,
   onCreateMessage,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'unread' | 'replied' | 'archived'>('all');
@@ -39,8 +41,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(items[0]?.id || null);
   const [replyDraft, setReplyDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
+  const [aiLoading, setAiLoading] = useState(false);
 
-  // Add incoming message modal
   const [showAdd, setShowAdd] = useState(false);
   const [newPlatform, setNewPlatform] = useState<PlatformId>('instagram');
   const [newType, setNewType] = useState<InboxItem['type']>('dm');
@@ -70,8 +73,20 @@ export const InboxView: React.FC<InboxViewProps> = ({
     try {
       await onReply(activeItem, replyDraft.trim());
       setReplyDraft('');
+      setAiSuggestions([]);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleAiSuggest = async () => {
+    if (!activeItem) return;
+    setAiLoading(true);
+    try {
+      const list = await onSuggestReplies(activeItem);
+      if (list.length) setAiSuggestions(list);
+    } finally {
+      setAiLoading(false);
     }
   };
 
@@ -92,6 +107,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
     setShowAdd(false);
   };
 
+  const replyOptions = aiSuggestions.length ? aiSuggestions : [...t.inbox.cannedReplies];
+
   return (
     <>
       <div className="page-header">
@@ -104,7 +121,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
         </button>
       </div>
 
-      {/* Filters */}
       <div className="card card-pad" style={{ padding: '12px 16px' }}>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -156,7 +172,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
         </div>
       </div>
 
-      {/* Split Pane */}
       <div className="card grid-inbox">
         <div className="inbox-list">
           {filtered.length === 0 ? (
@@ -169,7 +184,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 key={item.id}
                 type="button"
                 className={`inbox-row ${activeItem?.id === item.id ? 'selected' : ''}`}
-                onClick={() => setSelectedId(item.id)}
+                onClick={() => {
+                  setSelectedId(item.id);
+                  setAiSuggestions([]);
+                }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <PlatformBadge platform={item.platform} lang={lang} compact />
@@ -229,15 +247,25 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       </span>
                     </div>
                   </div>
-                  <button
-                    className="btn btn-subtle btn-sm"
-                    onClick={() => onArchive(activeItem)}
-                  >
-                    <Archive size={14} /> {t.actions.archive}
-                  </button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      id="inbox-ai-suggest-btn"
+                      className="btn btn-secondary btn-sm"
+                      disabled={aiLoading}
+                      onClick={handleAiSuggest}
+                    >
+                      <Sparkles size={14} style={{ color: 'var(--accent)' }} />
+                      {aiLoading ? '...' : t.actions.suggestReply}
+                    </button>
+                    <button
+                      className="btn btn-subtle btn-sm"
+                      onClick={() => onArchive(activeItem)}
+                    >
+                      <Archive size={14} /> {t.actions.archive}
+                    </button>
+                  </div>
                 </div>
 
-                {/* Incoming Bubble */}
                 <div
                   style={{
                     padding: '14px 16px',
@@ -260,7 +288,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       padding: '14px 16px',
                       borderRadius: 12,
                       background: 'var(--emerald-soft)',
-                      border: '1px solid transparent',
                       fontSize: 14,
                       lineHeight: 1.6,
                       alignSelf: 'flex-end',
@@ -275,14 +302,13 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 ) : null}
               </div>
 
-              {/* Reply Area */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div>
                   <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
                     {t.inbox.quickReplies}
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {t.inbox.cannedReplies.map((reply, idx) => (
+                    {replyOptions.map((reply, idx) => (
                       <button
                         key={idx}
                         type="button"
@@ -290,7 +316,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         style={{ maxWidth: '100%', textAlign: 'start' }}
                         onClick={() => setReplyDraft(reply)}
                       >
-                        {reply.slice(0, 52)}...
+                        {reply.slice(0, 62)}...
                       </button>
                     ))}
                   </div>
@@ -330,7 +356,6 @@ export const InboxView: React.FC<InboxViewProps> = ({
         </div>
       </div>
 
-      {/* Add Message Modal */}
       {showAdd ? (
         <div className="modal-backdrop" onClick={() => setShowAdd(false)}>
           <form className="modal-card" onSubmit={handleCreate} onClick={(e) => e.stopPropagation()}>

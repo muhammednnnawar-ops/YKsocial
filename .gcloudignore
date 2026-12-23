@@ -1,4 +1,5 @@
 .git/
+.github/
 .env*
 .next/cache/
 node_modules/.cache/
@@ -6,6 +7,8 @@ node_modules/.cache/
 .turbo/
 coverage/
 android/
+deploy/
+uploads/
 *.map
 *.d.ts
 *.tsbuildinfo

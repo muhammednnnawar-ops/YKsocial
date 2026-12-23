@@ -1,0 +1,29 @@
+name: Auto-Deploy to Self-Hosted VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy-vps:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.VPS_HOST != '' }}
+    steps:
+      - name: Deploy over SSH to your VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          script: |
+            set -e
+            cd /var/www/yksocial
+            git fetch origin main
+            git reset --hard origin/main
+            npm install
+            npm run build
+            npm prune --omit=dev
+            pm2 reload yksocial || pm2 start server.js --name yksocial
+            pm2 save
