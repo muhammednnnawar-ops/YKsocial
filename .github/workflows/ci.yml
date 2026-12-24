@@ -1,0 +1,53 @@
+name: CI Verification
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: probe
+          MYSQL_USER: probe
+          MYSQL_PASSWORD: probe
+        ports:
+          - 3308:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uprobe -pprobe"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Run backend test suite against MySQL 8.4
+        env:
+          TEST_DB_HOST: 127.0.0.1
+          TEST_DB_PORT: '3308'
+          TEST_DB_NAME: probe
+          TEST_DB_USER: probe
+          TEST_DB_PASSWORD: probe
+        run: npm test

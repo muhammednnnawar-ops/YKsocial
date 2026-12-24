@@ -1,0 +1,610 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  ALLOWED_MIME,
+  INBOX_SENTIMENTS,
+  INBOX_STATUSES,
+  INBOX_TYPES,
+  INVITE_TTL_MS,
+  MEDIA_TYPES,
+  ROLE_PERMISSIONS,
+  TEAM_ROLES,
+  UNREADABLE_MESSAGE,
+  UPLOADS_DIR,
+  VALID_PLATFORMS,
+  cleanChannelIds,
+  getAppBaseUrl,
+  newId,
+  oneOf,
+  safeJsonParse,
+  toIsoDateOrNull,
+} from '../config.js';
+import {
+  businessFor,
+  can,
+  cleanUpAfterDelete,
+  mayUsePlatforms,
+  platformDenied,
+  pool,
+  requireAuth,
+  scope,
+} from '../db.js';
+import { hashToken, openText, parseWebhookUrl, postWebhook, sealText } from '../security.js';
+
+// Editors prepare posts; scheduling and publishing need someone with the "publish" permission
+const EDITOR_STATUSES = ['draft', 'pending_approval'];
+const mayPublish = (ws) => ROLE_PERMISSIONS[ws.role].includes('publish');
+const needsApprover = (res) =>
+  res.status(403).json({ error: 'Your role can prepare posts and send them for approval only', code: 'workspace/needs-approver' });
+
+// The app cannot send email for invites, so the owner shares the invitation link. Only its hash is stored.
+function createInvite(req) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  return {
+    hash: hashToken(token),
+    expiresAt: new Date(Date.now() + INVITE_TTL_MS).toISOString(),
+    url: `${getAppBaseUrl(req)}/?invite=${token}`,
+  };
+}
+
+export function registerWorkspaceRoutes(app) {
+  // ================= WORKSPACE SNAPSHOT =================
+  app.get('/api/workspace', requireAuth, async (req, res) => {
+    try {
+      const { ws } = req;
+      const mine = scope(ws);
+      const [bizRows] = await pool.query(`SELECT * FROM businesses WHERE ${scope(ws, 'id')} ORDER BY created_at ASC`);
+      const [memberships] = await pool.query(
+        `SELECT t.id, t.role, o.display_name AS owner_name, b.name AS business_name
+         FROM team_members t JOIN users o ON o.id = t.owner_id AND o.status = 'active' LEFT JOIN businesses b ON b.id = t.business_id
+         WHERE t.user_id = ? AND t.status = 'active' ORDER BY t.created_at ASC`,
+        [req.user.uid]
+      );
+      const [accRows] = await pool.query(`SELECT * FROM social_accounts WHERE ${mine} ORDER BY created_at ASC`);
+      const [postRows] = await pool.query(`SELECT * FROM posts WHERE ${mine} ORDER BY created_at DESC`);
+      const [inboxRows] = await pool.query(`SELECT * FROM inbox_items WHERE ${mine} ORDER BY created_at DESC`);
+      const [mediaRows] = await pool.query(`SELECT * FROM media_assets WHERE ${mine} ORDER BY created_at DESC`);
+      const [teamRows] = ws.role === 'owner' ? await pool.query(`SELECT * FROM team_members WHERE ${mine} ORDER BY created_at DESC`) : [[]];
+      const [logRows] = await pool.query(`SELECT * FROM activity_logs WHERE ${mine} ORDER BY created_at DESC LIMIT 40`);
+      // Webhook addresses work like passwords: only people who manage channels see them in full
+      const seesWebhooks = ROLE_PERMISSIONS[ws.role].includes('channels');
+      const shownWebhook = (url) => (!url ? undefined : seesWebhooks ? url : `${parseWebhookUrl(url)?.origin || ''}/...`);
+      const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
+
+      res.json({
+        workspace: { id: ws.id, role: ws.role, permissions: ROLE_PERMISSIONS[ws.role], platforms: ws.platforms },
+        memberships: memberships.map((m) => ({ id: m.id, role: m.role, ownerName: m.owner_name, businessName: m.business_name || undefined })),
+        businesses: bizRows.map((r) => ({
+          id: r.id,
+          ownerId: r.owner_id,
+          name: r.name,
+          industry: r.industry,
+          brandColor: r.brand_color,
+          timezone: r.timezone,
+          website: r.website || undefined,
+          description: r.description || undefined,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })),
+        accounts: accRows.map((r) => ({
+          id: r.id,
+          ownerId: r.owner_id,
+          businessId: r.business_id || undefined,
+          platform: r.platform,
+          handle: r.handle,
+          displayName: r.display_name,
+          status: r.status,
+          followersCount: r.followers_count,
+          engagementRate: r.engagement_rate,
+          monthlyReach: r.monthly_reach,
+          autoPublish: Boolean(r.auto_publish),
+          webhookUrl: shownWebhook(r.webhook_url),
+          oauthConnected: Boolean(r.oauth_connected),
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })),
+        posts: postRows.map((r) => ({
+          id: r.id,
+          ownerId: r.owner_id,
+          businessId: r.business_id || undefined,
+          title: r.title,
+          content: r.content,
+          platforms: safeJsonParse(r.platforms_json, []),
+          status: r.status,
+          scheduledAt: r.scheduled_at || undefined,
+          publishedAt: r.published_at || undefined,
+          mediaUrl: r.media_url || undefined,
+          mediaType: r.media_type,
+          hashtags: safeJsonParse(r.hashtags_json, []),
+          campaign: r.campaign || undefined,
+          firstComment: r.first_comment || undefined,
+          approvalNote: r.approval_note || undefined,
+          channelIds: safeJsonParse(r.channel_ids_json, {}),
+          publishResults: safeJsonParse(r.publish_results_json, []),
+          metrics: safeJsonParse(r.metrics_json, { impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }),
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })),
+        inbox: inboxRows.map((r) => ({
+          id: r.id,
+          ownerId: r.owner_id,
+          businessId: r.business_id || undefined,
+          platform: r.platform,
+          type: r.type,
+          senderName: r.sender_name,
+          senderHandle: r.sender_handle,
+          message: openText(r.message) ?? UNREADABLE_MESSAGE,
+          sentiment: r.sentiment,
+          status: r.status,
+          replyText: r.reply_text ? openText(r.reply_text) ?? UNREADABLE_MESSAGE : undefined,
+          repliedAt: r.replied_at || undefined,
+          replyStatus: r.reply_status || undefined,
+          canReply: Boolean(r.reply_url),
+          createdAt: r.created_at,
+        })),
+        media: mediaRows.map((r) => ({
+          id: r.id,
+          ownerId: r.owner_id,
+          businessId: r.business_id || undefined,
+          title: r.title,
+          url: r.url,
+          type: r.type,
+          folder: r.folder,
+          aspectRatio: r.aspect_ratio,
+          tags: safeJsonParse(r.tags_json, []),
+          createdAt: r.created_at,
+        })),
+        team: teamRows.map((r) => ({
+          id: r.id,
+          ownerId: r.owner_id,
+          businessId: r.business_id || undefined,
+          name: r.name,
+          email: r.email,
+          role: r.role,
+          status: r.status,
+          inviteExpiresAt: r.status === 'invited' ? r.invite_expires_at || undefined : undefined,
+          assignedPlatforms: safeJsonParse(r.assigned_platforms_json, []),
+          createdAt: r.created_at,
+        })),
+        logs: logRows.map((r) => ({
+          id: r.id,
+          ownerId: r.owner_id,
+          businessId: r.business_id || undefined,
+          action: r.action,
+          summary: r.summary,
+          platforms: safeJsonParse(r.platforms_json, []),
+          createdAt: r.created_at,
+        })),
+        appSettings: settingsRows[0]
+          ? {
+              appName: settingsRows[0].app_name,
+              announcement: settingsRows[0].announcement,
+              registrationOpen: Boolean(settingsRows[0].registration_open),
+              maintenanceMode: Boolean(settingsRows[0].maintenance_mode),
+            }
+          : { appName: 'Novel Social', announcement: '', registrationOpen: true, maintenanceMode: false },
+      });
+    } catch (err) {
+      console.error('Workspace fetch error:', err);
+      res.status(500).json({ error: 'Failed to load workspace' });
+    }
+  });
+
+  // ================= BUSINESSES CRUD =================
+  app.post('/api/businesses', requireAuth, can('owner'), async (req, res) => {
+    try {
+      const { name = '', industry = '', brandColor = '#D94E2A', timezone = 'Africa/Cairo', website = '', description = '' } = req.body || {};
+      if (!String(name).trim() || !String(industry).trim()) {
+        return res.status(400).json({ error: 'Name and industry are required' });
+      }
+      let cleanWebsite = String(website || '').trim().slice(0, 250);
+      if (cleanWebsite && !/^https?:\/\//i.test(cleanWebsite)) cleanWebsite = `https://${cleanWebsite}`;
+      const id = newId('biz_');
+      const now = new Date().toISOString();
+      await pool.query(
+        `INSERT INTO businesses (id, owner_id, name, industry, brand_color, timezone, website, description, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, req.user.uid, String(name).trim().slice(0, 100), String(industry).trim().slice(0, 60), String(brandColor).slice(0, 16), String(timezone).slice(0, 60), cleanWebsite, String(description || '').trim().slice(0, 400), now, now]
+      );
+      res.status(201).json({ id });
+    } catch (err) {
+      console.error('Create business error:', err);
+      res.status(500).json({ error: 'Failed to create business' });
+    }
+  });
+
+  app.delete('/api/businesses/:id', requireAuth, can('owner'), async (req, res) => {
+    const { uid } = req.user;
+    const { id } = req.params;
+    const conn = await pool.getConnection();
+    let files = [];
+    try {
+      await conn.beginTransaction();
+      const [removed] = await conn.query('DELETE FROM businesses WHERE id = ? AND owner_id = ?', [id, uid]);
+      if (!removed.affectedRows) {
+        await conn.rollback();
+        return res.status(404).json({ error: 'Business not found' });
+      }
+      const [media] = await conn.query(
+        'SELECT url FROM media_assets WHERE business_id = ? AND owner_id = ? UNION SELECT media_url FROM posts WHERE business_id = ? AND owner_id = ?',
+        [id, uid, id, uid]
+      );
+      files = media.map((m) => m.url);
+      for (const table of ['posts', 'social_accounts', 'inbox_items', 'media_assets', 'team_members', 'activity_logs']) {
+        await conn.query(`DELETE FROM ${table} WHERE business_id = ? AND owner_id = ?`, [id, uid]);
+      }
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+    await cleanUpAfterDelete(uid, files);
+    res.json({ ok: true });
+  });
+
+  // ================= SOCIAL ACCOUNTS CRUD =================
+  app.post('/api/accounts', requireAuth, can('channels'), async (req, res) => {
+    try {
+      const { platform = 'instagram', displayName = '', handle = '', followersCount = 0, autoPublish = true, webhookUrl = '', businessId = '' } = req.body || {};
+      if (!VALID_PLATFORMS.includes(platform)) return res.status(400).json({ error: 'Invalid platform' });
+      if (!mayUsePlatforms(req.ws, [platform])) return platformDenied(res);
+      const id = newId('acc_');
+      const now = new Date().toISOString();
+      let cleanHook = String(webhookUrl || '').trim().slice(0, 300);
+      if (cleanHook && !/^https?:\/\//i.test(cleanHook)) cleanHook = `https://${cleanHook}`;
+      if (cleanHook && !parseWebhookUrl(cleanHook)) {
+        return res.status(400).json({ error: 'Webhook URL must be a public HTTPS address' });
+      }
+      await pool.query(
+        `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, webhook_url, oauth_connected, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, 0, 0, ?, ?, 0, ?, ?)`,
+        [id, req.ws.ownerId, businessFor(req.ws, businessId), platform, String(handle).trim().slice(0, 80), String(displayName).trim().slice(0, 100), Math.max(0, Number(followersCount) || 0), autoPublish ? 1 : 0, cleanHook, now, now]
+      );
+      res.status(201).json({ id });
+    } catch (err) {
+      console.error('Add account error:', err);
+      res.status(500).json({ error: 'Failed to add channel' });
+    }
+  });
+
+  app.patch('/api/accounts/:id', requireAuth, can('channels'), async (req, res) => {
+    const { status, autoPublish, webhookUrl } = req.body || {};
+    const now = new Date().toISOString();
+    const mine = scope(req.ws);
+    const [rows] = await pool.query(`SELECT platform FROM social_accounts WHERE id = ? AND ${mine}`, [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Channel not found' });
+    if (!mayUsePlatforms(req.ws, [rows[0].platform])) return platformDenied(res);
+    if (webhookUrl !== undefined) {
+      const cleanHook = String(webhookUrl).trim().slice(0, 300);
+      if (cleanHook && !parseWebhookUrl(cleanHook)) {
+        return res.status(400).json({ error: 'Webhook URL must be a public HTTPS address' });
+      }
+      await pool.query(`UPDATE social_accounts SET webhook_url = ?, updated_at = ? WHERE id = ? AND ${mine}`, [cleanHook, now, req.params.id]);
+    }
+    if (['connected', 'paused'].includes(status)) {
+      // An expired OAuth channel only becomes active again by connecting it again
+      const [result] = await pool.query(
+        `UPDATE social_accounts SET status = ?, updated_at = ? WHERE id = ? AND ${mine}
+         AND NOT (? = 'connected' AND status = 'reconnect_needed' AND oauth_connected = 1)`,
+        [status, now, req.params.id, status]
+      );
+      if (!result.affectedRows) return res.status(409).json({ error: 'This channel must be connected again' });
+    }
+    if (typeof autoPublish === 'boolean') {
+      await pool.query(`UPDATE social_accounts SET auto_publish = ?, updated_at = ? WHERE id = ? AND ${mine}`, [autoPublish ? 1 : 0, now, req.params.id]);
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/accounts/:id', requireAuth, can('channels'), async (req, res) => {
+    const mine = scope(req.ws);
+    const [rows] = await pool.query(`SELECT platform FROM social_accounts WHERE id = ? AND ${mine}`, [req.params.id]);
+    if (rows.length && !mayUsePlatforms(req.ws, [rows[0].platform])) return platformDenied(res);
+    await pool.query(`DELETE FROM social_accounts WHERE id = ? AND ${mine}`, [req.params.id]);
+    await cleanUpAfterDelete(req.ws.ownerId);
+    res.json({ ok: true });
+  });
+
+  // ================= POSTS CRUD =================
+  app.post('/api/posts', requireAuth, can('content'), async (req, res) => {
+    try {
+      const { title = '', content = '', platforms = [], status = 'draft', scheduledAt = null, mediaUrl = '', mediaType = 'none', hashtags = [], campaign = '', firstComment = '', businessId = '', channelIds } = req.body || {};
+      const validPl = (Array.isArray(platforms) ? platforms : []).filter((p) => VALID_PLATFORMS.includes(p));
+      if (!validPl.length) return res.status(400).json({ error: 'Select at least one platform' });
+      if (!mayUsePlatforms(req.ws, validPl)) return platformDenied(res);
+      const id = newId('post_');
+      const now = new Date().toISOString();
+      const safeStatus = ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : 'draft';
+      if (safeStatus === 'scheduled' && !mayPublish(req.ws)) return needsApprover(res);
+      await pool.query(
+        `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_url, media_type, hashtags_json, campaign, first_comment, channel_ids_json, metrics_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, req.ws.ownerId, businessFor(req.ws, businessId), String(title).trim().slice(0, 160), String(content).trim().slice(0, 5000), JSON.stringify(validPl), safeStatus, toIsoDateOrNull(scheduledAt), String(mediaUrl || '').slice(0, 500), oneOf(mediaType, MEDIA_TYPES, 'none'), JSON.stringify(Array.isArray(hashtags) ? hashtags.slice(0, 30) : []), String(campaign || '').slice(0, 100), String(firstComment || '').slice(0, 1000), JSON.stringify(cleanChannelIds(channelIds)), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
+      );
+      res.status(201).json({ id });
+    } catch (err) {
+      console.error('Create post error:', err);
+      res.status(500).json({ error: 'Failed to create post' });
+    }
+  });
+
+  app.patch('/api/posts/:id', requireAuth, can('content'), async (req, res) => {
+    try {
+      const { title, content, platforms, status, scheduledAt, mediaUrl, mediaType, hashtags, campaign, firstComment, approvalNote, channelIds } = req.body || {};
+      const mine = scope(req.ws);
+      const [rows] = await pool.query(`SELECT * FROM posts WHERE id = ? AND ${mine} LIMIT 1`, [req.params.id]);
+      if (!rows.length) return res.status(404).json({ error: 'Post not found' });
+      const p = rows[0];
+      const validPl = Array.isArray(platforms) ? platforms.filter((x) => VALID_PLATFORMS.includes(x)) : safeJsonParse(p.platforms_json, []);
+      if (!mayUsePlatforms(req.ws, [...validPl, ...safeJsonParse(p.platforms_json, [])])) return platformDenied(res);
+      let nextStatus = ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : p.status;
+      if (!mayPublish(req.ws)) {
+        if (p.status === 'scheduled' || nextStatus === 'scheduled') return needsApprover(res);
+        if (!EDITOR_STATUSES.includes(nextStatus)) nextStatus = 'draft';
+      }
+      const now = new Date().toISOString();
+      const [updated] = await pool.query(
+        `UPDATE posts SET title=?, content=?, platforms_json=?, status=?, scheduled_at=?, media_url=?, media_type=?, hashtags_json=?, campaign=?, first_comment=?, approval_note=?, channel_ids_json=?, updated_at=?
+         WHERE id=? AND ${mine} AND status=? AND status NOT IN ('publishing', 'published')`,
+        [
+          title !== undefined ? String(title).slice(0, 160) : p.title,
+          content !== undefined ? String(content).slice(0, 5000) : p.content,
+          JSON.stringify(validPl),
+          nextStatus,
+          scheduledAt !== undefined ? toIsoDateOrNull(scheduledAt) : p.scheduled_at,
+          mediaUrl !== undefined ? String(mediaUrl).slice(0, 500) : p.media_url,
+          oneOf(mediaType, MEDIA_TYPES, p.media_type),
+          Array.isArray(hashtags) ? JSON.stringify(hashtags.slice(0, 30)) : p.hashtags_json,
+          campaign !== undefined ? String(campaign).slice(0, 100) : p.campaign,
+          firstComment !== undefined ? String(firstComment).slice(0, 1000) : p.first_comment,
+          approvalNote !== undefined ? String(approvalNote).slice(0, 500) : p.approval_note,
+          channelIds !== undefined ? JSON.stringify(cleanChannelIds(channelIds)) : p.channel_ids_json,
+          now,
+          req.params.id,
+          p.status,
+        ]
+      );
+      if (!updated.affectedRows) {
+        return res.status(409).json({ error: 'This post is already published or being published', code: 'post/locked' });
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Update post error:', err);
+      res.status(500).json({ error: 'Failed to update post' });
+    }
+  });
+
+  app.delete('/api/posts/:id', requireAuth, can('content'), async (req, res) => {
+    const mine = scope(req.ws);
+    const [rows] = await pool.query(`SELECT status, platforms_json, media_url FROM posts WHERE id = ? AND ${mine}`, [req.params.id]);
+    if (rows.length) {
+      if (!mayUsePlatforms(req.ws, safeJsonParse(rows[0].platforms_json, []))) return platformDenied(res);
+      if (!mayPublish(req.ws) && !EDITOR_STATUSES.includes(rows[0].status)) return needsApprover(res);
+      await pool.query(`DELETE FROM posts WHERE id = ? AND ${mine}`, [req.params.id]);
+      await cleanUpAfterDelete(req.ws.ownerId, [rows[0].media_url]);
+    }
+    res.json({ ok: true });
+  });
+
+  // ================= INBOX CRUD =================
+  app.post('/api/inbox', requireAuth, can('content'), async (req, res) => {
+    const { platform = 'instagram', type = 'comment', senderName = 'Customer', senderHandle = '@user', message = '', sentiment = 'neutral', businessId = '' } = req.body || {};
+    const id = newId('inb_');
+    const now = new Date().toISOString();
+    await pool.query(
+      `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
+      [id, req.ws.ownerId, businessFor(req.ws, businessId), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), sealText(String(message).slice(0, 2000)), oneOf(sentiment, INBOX_SENTIMENTS, 'neutral'), now]
+    );
+    res.status(201).json({ id });
+  });
+
+  // A reply is only "sent" when the automation that delivered the message gave us a replyUrl and accepted it.
+  // Otherwise the text is kept as a note and the app says so.
+  app.patch('/api/inbox/:id', requireAuth, can('content'), async (req, res) => {
+    const { replyText } = req.body || {};
+    const status = oneOf(req.body?.status, INBOX_STATUSES, '');
+    const mine = scope(req.ws);
+    const [rows] = await pool.query(`SELECT * FROM inbox_items WHERE id = ? AND ${mine} LIMIT 1`, [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Message not found' });
+    const item = rows[0];
+    if (!mayUsePlatforms(req.ws, [item.platform])) return platformDenied(res);
+
+    if (replyText === undefined) {
+      if (status) await pool.query('UPDATE inbox_items SET status = ? WHERE id = ?', [status, item.id]);
+      return res.json({ ok: true });
+    }
+    const reply = String(replyText).trim().slice(0, 2000);
+    if (!reply) return res.status(400).json({ error: 'Reply text is required' });
+    let replyStatus = 'saved';
+    if (item.reply_url) {
+      try {
+        const accepted = await postWebhook(item.reply_url, {
+          event: 'novel_social.inbox.reply',
+          itemId: item.id,
+          messageId: item.external_id || '',
+          platform: item.platform,
+          type: item.type,
+          senderName: item.sender_name,
+          senderHandle: item.sender_handle,
+          message: openText(item.message) ?? '',
+          reply,
+        });
+        replyStatus = accepted ? 'sent' : 'failed';
+      } catch (err) {
+        console.error('Inbox reply failed:', item.id, err instanceof Error ? err.message : err);
+        replyStatus = 'failed';
+      }
+    }
+    await pool.query('UPDATE inbox_items SET reply_text = ?, replied_at = ?, reply_status = ?, status = ? WHERE id = ?', [
+      sealText(reply), new Date().toISOString(), replyStatus, replyStatus === 'sent' ? 'replied' : item.status, item.id,
+    ]);
+    res.json({ ok: true, replyStatus });
+  });
+
+  // ================= MEDIA CRUD & UPLOAD =================
+  app.post('/api/media', requireAuth, can('content'), async (req, res) => {
+    const { title = 'Asset', url = '', type = 'image', folder = 'General', aspectRatio = '16:9', tags = [], businessId = '' } = req.body || {};
+    const id = newId('med_');
+    const now = new Date().toISOString();
+    await pool.query(
+      `INSERT INTO media_assets (id, owner_id, business_id, title, url, type, folder, aspect_ratio, tags_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, req.ws.ownerId, businessFor(req.ws, businessId), String(title).slice(0, 120), String(url).slice(0, 500), oneOf(type, ['image', 'video'], 'image'), String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
+    );
+    res.status(201).json({ id });
+  });
+
+  app.post('/api/media/upload', requireAuth, can('content'), async (req, res) => {
+    try {
+      const { dataUrl, title = 'Uploaded Asset', folder = 'Uploads', aspectRatio = '16:9', tags = [], businessId = '' } = req.body || {};
+      const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+      if (!match) return res.status(400).json({ error: 'Unsupported image format' });
+      const ext = ALLOWED_MIME[match[1]];
+      const buf = Buffer.from(match[2], 'base64');
+      if (buf.length > 6 * 1024 * 1024) return res.status(413).json({ error: 'Image exceeds 6MB limit' });
+      const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+      fs.writeFileSync(path.join(UPLOADS_DIR, fileName), buf);
+      const publicUrl = `${getAppBaseUrl(req)}/uploads/${fileName}`;
+      const id = newId('med_');
+      const now = new Date().toISOString();
+      await pool.query(
+        `INSERT INTO media_assets (id, owner_id, business_id, title, url, type, folder, aspect_ratio, tags_json, created_at)
+         VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, ?)`,
+        [id, req.ws.ownerId, businessFor(req.ws, businessId), String(title).slice(0, 120), publicUrl, String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
+      );
+      res.status(201).json({ id, url: publicUrl });
+    } catch (err) {
+      console.error('Upload error:', err);
+      res.status(500).json({ error: 'Upload failed' });
+    }
+  });
+
+  app.delete('/api/media/:id', requireAuth, can('content'), async (req, res) => {
+    const mine = scope(req.ws);
+    const [rows] = await pool.query(`SELECT url FROM media_assets WHERE id = ? AND ${mine}`, [req.params.id]);
+    if (rows.length) {
+      await pool.query(`DELETE FROM media_assets WHERE id = ? AND ${mine}`, [req.params.id]);
+      await cleanUpAfterDelete(req.ws.ownerId, [rows[0].url]);
+    }
+    res.json({ ok: true });
+  });
+
+  // ================= TEAM CRUD =================
+  app.post('/api/team', requireAuth, can('owner'), async (req, res) => {
+    const { name = '', email = '', role = 'editor', assignedPlatforms = [], businessId = '' } = req.body || {};
+    const cleanEmail = String(email).trim().toLowerCase().slice(0, 160);
+    if (!String(name).trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'A name and a valid email are required' });
+    }
+    if (businessId) {
+      const [owned] = await pool.query('SELECT id FROM businesses WHERE id = ? AND owner_id = ?', [businessId, req.user.uid]);
+      if (!owned.length) return res.status(400).json({ error: 'Business not found' });
+    }
+    const id = newId('tm_');
+    const invite = createInvite(req);
+    await pool.query(
+      `INSERT INTO team_members (id, owner_id, business_id, name, email, role, status, assigned_platforms_json, invite_hash, invite_expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'invited', ?, ?, ?, ?)`,
+      [id, req.user.uid, String(businessId || ''), String(name).trim().slice(0, 100), cleanEmail, oneOf(role, TEAM_ROLES, 'editor'), JSON.stringify((Array.isArray(assignedPlatforms) ? assignedPlatforms : []).filter((p) => VALID_PLATFORMS.includes(p))), invite.hash, invite.expiresAt, new Date().toISOString()]
+    );
+    res.status(201).json({ id, inviteUrl: invite.url });
+  });
+
+  // A new link replaces the previous one
+  app.post('/api/team/:id/invite', requireAuth, can('owner'), async (req, res) => {
+    const invite = createInvite(req);
+    const [result] = await pool.query(
+      "UPDATE team_members SET invite_hash = ?, invite_expires_at = ? WHERE id = ? AND owner_id = ? AND status = 'invited'",
+      [invite.hash, invite.expiresAt, req.params.id, req.user.uid]
+    );
+    if (!result.affectedRows) return res.status(404).json({ error: 'No pending invitation for this member' });
+    res.json({ inviteUrl: invite.url });
+  });
+
+  app.post('/api/team/accept', requireAuth, async (req, res) => {
+    const hash = hashToken(req.body?.token || '');
+    const [rows] = await pool.query("SELECT * FROM team_members WHERE invite_hash = ? AND status = 'invited' LIMIT 1", [hash]);
+    const invite = rows[0];
+    if (!invite || invite.invite_expires_at < new Date().toISOString()) {
+      return res.status(400).json({ error: 'This invitation is invalid or expired. Ask for a new link.', code: 'invite/invalid' });
+    }
+    if (invite.email.toLowerCase() !== req.user.email.toLowerCase()) {
+      return res.status(403).json({ error: 'This invitation is for another email address. Sign in with the invited email.', code: 'invite/other-email' });
+    }
+    if (invite.owner_id === req.user.uid) {
+      return res.status(400).json({ error: 'You already own this workspace', code: 'invite/own' });
+    }
+    const [result] = await pool.query(
+      "UPDATE team_members SET status = 'active', user_id = ?, invite_hash = NULL, invite_expires_at = NULL WHERE id = ? AND invite_hash = ? AND status = 'invited'",
+      [req.user.uid, invite.id, hash]
+    );
+    if (!result.affectedRows) return res.status(400).json({ error: 'This invitation was already used', code: 'invite/invalid' });
+    res.json({ workspaceId: invite.id, role: invite.role });
+  });
+
+  app.delete('/api/team/:id', requireAuth, can('owner'), async (req, res) => {
+    await pool.query('DELETE FROM team_members WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+    res.json({ ok: true });
+  });
+
+  // ================= SEED STARTER WORKSPACE =================
+  app.post('/api/seed', requireAuth, can('owner'), async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      const [[existing]] = await pool.query('SELECT COUNT(*) AS cnt FROM businesses WHERE owner_id = ?', [uid]);
+      if (Number(existing?.cnt || 0) > 0 && !req.body?.force) {
+        return res.json({ ok: true, skipped: true });
+      }
+      const now = new Date().toISOString();
+      const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const biz1 = newId('biz_');
+      const biz2 = newId('biz_');
+
+      await pool.query(
+        `INSERT INTO businesses (id, owner_id, name, industry, brand_color, timezone, website, description, created_at, updated_at) VALUES
+         (?, ?, 'Novel Studio', 'التسويق الرقمي والحلول المتكاملة', '#D94E2A', 'Africa/Cairo', 'https://novelallin.com', 'البراند الرئيسي لإدارة الحملات والمحتوى.', ?, ?),
+         (?, ?, 'Smart Nutrition Plus', 'التغذية والرعاية الصحية', '#0F766E', 'Africa/Cairo', 'https://smartnutritionplus.com', 'براند متخصص في التغذية الصحية.', ?, ?)`,
+        [biz1, uid, now, now, biz2, uid, now, now]
+      );
+
+      const channels = [
+        [newId('acc_'), uid, biz1, 'facebook', '@novelallin', 'Novel Official Page'],
+        [newId('acc_'), uid, biz1, 'instagram', '@novel.allin', 'Novel Instagram'],
+        [newId('acc_'), uid, biz1, 'tiktok', '@novelallin', 'Novel TikTok'],
+        [newId('acc_'), uid, biz1, 'x', '@novelallin', 'Novel X'],
+        [newId('acc_'), uid, biz1, 'linkedin', 'novel-allin', 'Novel LinkedIn'],
+        [newId('acc_'), uid, biz1, 'youtube', '@novelallin', 'Novel YouTube'],
+        [newId('acc_'), uid, biz2, 'instagram', '@smartnutritionplus', 'Smart Nutrition IG'],
+        [newId('acc_'), uid, biz2, 'facebook', '@smartnutritionplus', 'Smart Nutrition FB'],
+      ];
+      for (const [id, o, b, pl, h, dn] of channels) {
+        await pool.query(
+          `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'connected', 0, 0, 0, 1, 0, ?, ?)`,
+          [id, o, b, pl, h, dn, now, now]
+        );
+      }
+
+      await pool.query(
+        `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_type, hashtags_json, campaign, metrics_json, created_at, updated_at)
+         VALUES (?, ?, ?, 'إطلاق حملة Novel Social الجديدة', 'فكرة واحدة، سبع منصات تتنفّس معها، وحضور رقمي له اتجاه واضح.', ?, 'scheduled', ?, 'none', ?, 'Launch', ?, ?, ?)`,
+        [newId('post_'), uid, biz1, JSON.stringify(['facebook', 'instagram', 'tiktok']), tomorrow, JSON.stringify(['#NovelSocial', '#Novel']), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
+      );
+
+      await pool.query(
+        `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
+         VALUES (?, ?, ?, 'instagram', 'comment', 'سارة أحمد', '@sara.a', ?, 'positive', 'unread', ?)`,
+        [newId('inb_'), uid, biz1, sealText('ممكن تفاصيل باقات إدارة السوشيال ميديا؟'), now]
+      );
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Seed error:', err);
+      res.status(500).json({ error: 'Seed failed' });
+    }
+  });
+}

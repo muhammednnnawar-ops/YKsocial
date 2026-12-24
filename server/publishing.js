@@ -1,0 +1,461 @@
+import {
+  DIRECT_PUBLISH_PLATFORMS,
+  GRAPH,
+  OAUTH_PROVIDERS,
+  PLATFORM_LIMITS,
+  inBatches,
+  newId,
+  safeJsonParse,
+  sleep,
+} from './config.js';
+import { firstBusinessId, isDbReady, isUnderMaintenance, pool } from './db.js';
+import { requestPlatformToken } from './oauthHelpers.js';
+import { decryptStoredToken, encryptJson, parseWebhookUrl, postWebhook } from './security.js';
+
+// Every channel gets its own result, so a post is only "published" when all of them confirmed it.
+const PUBLISHABLE_STATUSES = ['draft', 'scheduled', 'failed', 'partial'];
+const STALE_PUBLISH_MS = 15 * 60_000;
+const MEDIA_POLL_MS = Number(process.env.MEDIA_POLL_MS || 5000);
+const MEDIA_POLL_LIMIT = 60;
+const METRIC_KEYS = ['impressions', 'likes', 'comments', 'shares', 'clicks'];
+const METRICS_WINDOW_MS = 30 * 24 * 3600_000;
+
+export class PublishError extends Error {
+  constructor(code, detail = '') {
+    super(detail || code);
+    this.code = code;
+    this.detail = String(detail).slice(0, 300);
+  }
+}
+
+// lostReply: the error to report if the request may have gone through without us seeing the answer
+export async function callGraph(pathName, params, { method = 'POST', lostReply = 'platform_unreachable' } = {}) {
+  const query = new URLSearchParams(params);
+  let resp;
+  try {
+    resp = await fetch(method === 'GET' ? `${GRAPH}/${pathName}?${query}` : `${GRAPH}/${pathName}`, {
+      method,
+      ...(method === 'GET' ? {} : { body: query }),
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch {
+    throw new PublishError(lostReply);
+  }
+  const json = await resp.json().catch(() => null);
+  if (json?.error?.code === 190) throw new PublishError('reconnect_needed', json.error.message);
+  if (json?.error || !resp.ok) throw new PublishError('platform_error', json?.error?.message || `HTTP ${resp.status}`);
+  if (!json) throw new PublishError(lostReply);
+  return json;
+}
+
+export const getGraph = (pathName, params) => callGraph(pathName, params, { method: 'GET' });
+
+// Finds the page / Instagram credentials that belong to exactly this channel
+export async function findMetaCredentials(account) {
+  const externalId = account.id.split('_').pop();
+  const [rows] = await pool.query(
+    "SELECT encrypted_payload FROM oauth_tokens WHERE owner_id = ? AND platform IN ('facebook', 'instagram') ORDER BY updated_at DESC",
+    [account.owner_id]
+  );
+  for (const row of rows) {
+    let payload;
+    try {
+      payload = decryptStoredToken(row.encrypted_payload);
+    } catch {
+      continue;
+    }
+    const pages = Array.isArray(payload.pages) ? payload.pages : [];
+    if (account.platform === 'facebook') {
+      const page = pages.find((p) => String(p.id) === externalId);
+      if (page?.access_token) return { id: externalId, token: page.access_token };
+    } else {
+      const page = pages.find((p) => [p.instagram_business_account?.id, p.connected_instagram_account?.id].map(String).includes(externalId));
+      if (page?.access_token) return { id: externalId, token: page.access_token };
+      if (payload.igIds?.map(String).includes(externalId) && payload.access_token) return { id: externalId, token: payload.access_token };
+    }
+  }
+  throw new PublishError('reconnect_needed');
+}
+
+function requirePublicMedia(post) {
+  if (!parseWebhookUrl(post.media_url)) throw new PublishError('media_not_public');
+}
+
+async function publishToFacebook(account, post, caption) {
+  const { id, token } = await findMetaCredentials(account);
+  const final = { lostReply: 'no_confirmation' };
+  let postId;
+  if (!post.media_url) {
+    postId = (await callGraph(`${id}/feed`, { access_token: token, message: caption }, final)).id;
+  } else {
+    requirePublicMedia(post);
+    const json = post.media_type === 'video'
+      ? await callGraph(`${id}/videos`, { access_token: token, file_url: post.media_url, description: caption }, final)
+      : await callGraph(`${id}/photos`, { access_token: token, url: post.media_url, caption }, final);
+    postId = json.post_id || json.id;
+  }
+  if (!postId) throw new PublishError('no_confirmation');
+  return { externalPostId: String(postId), token };
+}
+
+async function publishToInstagram(account, post, caption) {
+  if (!post.media_url) throw new PublishError('media_required');
+  requirePublicMedia(post);
+  const { id, token } = await findMetaCredentials(account);
+  const media = post.media_type === 'video' ? { media_type: 'REELS', video_url: post.media_url } : { image_url: post.media_url };
+  const container = await callGraph(`${id}/media`, { access_token: token, caption, ...media });
+  if (!container.id) throw new PublishError('platform_error', 'Instagram did not accept the media');
+
+  // Instagram downloads and processes the file before it can be published
+  for (let i = 0; ; i++) {
+    const { status_code: status } = await callGraph(container.id, { access_token: token, fields: 'status_code' }, { method: 'GET' });
+    if (status === 'FINISHED') break;
+    if (status === 'ERROR' || status === 'EXPIRED') throw new PublishError('media_rejected');
+    if (i >= MEDIA_POLL_LIMIT) throw new PublishError('media_timeout');
+    await sleep(MEDIA_POLL_MS);
+  }
+  const published = await callGraph(`${id}/media_publish`, { access_token: token, creation_id: container.id }, { lostReply: 'no_confirmation' });
+  if (!published.id) throw new PublishError('no_confirmation');
+  return { externalPostId: String(published.id), token };
+}
+
+async function deliverToChannel(account, post, { caption, hashtags, automatic }) {
+  if (account.status === 'paused') throw new PublishError('channel_paused');
+  if (account.status === 'reconnect_needed') throw new PublishError('reconnect_needed');
+  if (automatic && !account.auto_publish) throw new PublishError('auto_publish_off');
+  if (caption.length > (PLATFORM_LIMITS[account.platform] || 5000)) {
+    throw new PublishError('too_long', `${caption.length}/${PLATFORM_LIMITS[account.platform]}`);
+  }
+
+  if (account.oauth_connected && DIRECT_PUBLISH_PLATFORMS.includes(account.platform)) {
+    const publish = account.platform === 'facebook' ? publishToFacebook : publishToInstagram;
+    const { externalPostId, token } = await publish(account, post, caption);
+    const result = { mode: 'meta-graph-live', externalPostId };
+    if (post.first_comment) {
+      // The post is already live, so a failed comment is a warning and never a reason to publish again
+      try {
+        await callGraph(`${externalPostId}/comments`, { access_token: token, message: post.first_comment });
+      } catch (err) {
+        result.warning = 'first_comment_failed';
+        result.detail = err.detail || '';
+      }
+    }
+    return result;
+  }
+
+  if (!account.webhook_url) {
+    throw new PublishError(DIRECT_PUBLISH_PLATFORMS.includes(account.platform) ? 'not_linked' : 'webhook_required');
+  }
+  let accepted;
+  try {
+    accepted = await postWebhook(account.webhook_url, {
+      event: 'novel_social.post.publish',
+      postId: post.id,
+      businessId: post.business_id || '',
+      accountId: account.id,
+      platform: account.platform,
+      handle: account.handle,
+      title: post.title,
+      content: post.content,
+      hashtags,
+      caption,
+      mediaUrl: post.media_url || '',
+      mediaType: post.media_type,
+      firstComment: post.first_comment || '',
+      publishedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    const timedOut = err?.name === 'AbortError' || err?.name === 'TimeoutError';
+    throw new PublishError(timedOut ? 'no_confirmation' : 'webhook_failed', timedOut ? '' : err?.message);
+  }
+  if (!accepted) throw new PublishError('webhook_failed');
+  return { mode: 'webhook-live' };
+}
+
+// Decides which channels a post goes to. Never guesses between several channels.
+async function resolveTargets(post) {
+  const [rows] = await pool.query('SELECT * FROM social_accounts WHERE owner_id = ? ORDER BY created_at ASC', [post.owner_id]);
+  // Same rule as the app: anything without a business belongs to the first one
+  const first = await firstBusinessId(post.owner_id);
+  const sameBusiness = (a) => !first || (a.business_id || first) === (post.business_id || first);
+  const chosen = safeJsonParse(post.channel_ids_json, null) || {};
+  const targets = [];
+  for (const platform of safeJsonParse(post.platforms_json, [])) {
+    const accounts = rows.filter((a) => a.platform === platform && sameBusiness(a));
+    if (chosen[platform]?.length) {
+      for (const id of chosen[platform]) {
+        const account = accounts.find((a) => a.id === id);
+        targets.push(account ? { platform, account } : { platform, key: id, code: 'channel_missing' });
+      }
+      continue;
+    }
+    const usable = accounts.filter(
+      (a) => a.status === 'connected' && (a.webhook_url || (a.oauth_connected && DIRECT_PUBLISH_PLATFORMS.includes(platform)))
+    );
+    if (usable.length > 1) targets.push({ platform, code: 'choose_channel' });
+    else if (usable.length === 1 || accounts.length === 1) targets.push({ platform, account: usable[0] || accounts[0] });
+    else targets.push({ platform, code: accounts.length ? 'no_active_channel' : 'no_channel' });
+  }
+  return targets;
+}
+
+const saveResults = (postId, results) =>
+  pool.query('UPDATE posts SET publish_results_json = ?, updated_at = ? WHERE id = ?', [JSON.stringify(results), new Date().toISOString(), postId]);
+
+// Moves the post to "publishing" in one atomic step, so two requests can never publish it twice
+export async function claimPost(postId, { ownerId = null, dueBefore = null } = {}) {
+  const now = new Date().toISOString();
+  const [claim] = dueBefore
+    ? await pool.query("UPDATE posts SET status = 'publishing', updated_at = ? WHERE id = ? AND status = 'scheduled' AND scheduled_at <= ?", [now, postId, dueBefore])
+    : await pool.query("UPDATE posts SET status = 'publishing', updated_at = ? WHERE id = ? AND owner_id = ? AND status IN (?)", [now, postId, ownerId, PUBLISHABLE_STATUSES]);
+  const [rows] = await pool.query('SELECT * FROM posts WHERE id = ? LIMIT 1', [postId]);
+  if (claim.affectedRows) return rows[0];
+  if (dueBefore) return null;
+  const post = rows[0]?.owner_id === ownerId ? rows[0] : null;
+  const [status, code, message] = !post
+    ? [404, 'post/not-found', 'Post not found']
+    : post.status === 'pending_approval'
+      ? [409, 'post/needs-approval', 'This post must be approved before publishing']
+      : post.status === 'publishing'
+        ? [409, 'post/publishing', 'This post is already being published']
+        : [409, 'post/published', 'This post is already published'];
+  throw Object.assign(new Error(message), { status, code });
+}
+
+// Publishes a claimed post and always leaves it in a final status
+export async function publishClaimedPost(post, { automatic }) {
+  let results = safeJsonParse(post.publish_results_json, null) || [];
+  let failure = null;
+  try {
+    const done = results.filter((r) => r.ok);
+    const hashtags = safeJsonParse(post.hashtags_json, []);
+    const caption = [post.content || '', hashtags.join(' ')].filter(Boolean).join('\n\n');
+    results = [...done];
+    for (const { platform, account, key, code } of await resolveTargets(post)) {
+      const channel = account?.id || key || platform;
+      if (done.some((r) => r.channel === channel)) continue;
+      const entry = { channel, platform, name: account?.display_name || '', ok: false, code: code || 'interrupted', at: new Date().toISOString() };
+      results.push(entry);
+      if (!account) continue;
+      // Saved before sending: if the server stops now, the user is told to check this channel first
+      await saveResults(post.id, results);
+      try {
+        Object.assign(entry, await deliverToChannel(account, post, { caption, hashtags, automatic }), { ok: true, code: undefined });
+      } catch (err) {
+        if (!(err instanceof PublishError)) console.error('Publish error:', post.id, channel, err);
+        Object.assign(entry, { code: err.code && err instanceof PublishError ? err.code : 'internal_error', detail: err instanceof PublishError ? err.detail : '' });
+        if (entry.code === 'reconnect_needed') {
+          await pool.query("UPDATE social_accounts SET status = 'reconnect_needed', updated_at = ? WHERE id = ? AND status = 'connected'", [new Date().toISOString(), account.id]);
+        }
+      }
+      entry.at = new Date().toISOString();
+      await saveResults(post.id, results);
+    }
+  } catch (err) {
+    failure = err;
+    console.error('Publishing stopped:', post.id, err);
+  }
+
+  const delivered = results.filter((r) => r.ok);
+  const status = !failure && results.length && delivered.length === results.length ? 'published' : delivered.length ? 'partial' : 'failed';
+  const now = new Date().toISOString();
+  await pool.query('UPDATE posts SET status = ?, published_at = ?, publish_results_json = ?, updated_at = ? WHERE id = ?', [
+    status, delivered.length ? post.published_at || now : null, JSON.stringify(results), now, post.id,
+  ]);
+  const names = (list) => [...new Set(list.map((r) => r.platform))].join(', ');
+  const title = String(post.title).slice(0, 75);
+  const summary = {
+    published: `Published "${title}" to ${names(delivered)}`,
+    partial: `Published "${title}" to ${names(delivered)}, failed on ${names(results.filter((r) => !r.ok))}`,
+    failed: `Could not publish "${title}"`,
+  }[status];
+  await pool.query(
+    `INSERT INTO activity_logs (id, owner_id, business_id, action, summary, platforms_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [newId('log_'), post.owner_id, post.business_id || '', status === 'failed' ? 'post_failed' : automatic ? 'post_auto_published' : 'post_published', summary, post.platforms_json, now]
+  );
+  return { ok: status === 'published', status, postId: post.id, results };
+}
+
+// Posts of a business that no longer exists must stay quiet (older versions left them behind)
+const HAS_BUSINESS = "(COALESCE(business_id, '') = '' OR EXISTS (SELECT 1 FROM businesses b WHERE b.id = posts.business_id))";
+
+export async function runDueScheduledPosts(ownerUid = null) {
+  // During maintenance due posts wait, and go out when it ends
+  if (!isDbReady() || (await isUnderMaintenance())) return [];
+  // Posts left behind by a restart: report them instead of silently publishing again
+  await pool.query("UPDATE posts SET status = IF(publish_results_json LIKE '%\"ok\":true%', 'partial', 'failed') WHERE status = 'publishing' AND updated_at < ?", [new Date(Date.now() - STALE_PUBLISH_MS).toISOString()]);
+
+  const nowIso = new Date().toISOString();
+  const [rows] = ownerUid
+    ? await pool.query("SELECT id FROM posts WHERE status = 'scheduled' AND owner_id = ? AND scheduled_at IS NOT NULL AND scheduled_at <= ? AND " + HAS_BUSINESS + ' LIMIT 50', [ownerUid, nowIso])
+    : await pool.query("SELECT id FROM posts WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= ? AND " + HAS_BUSINESS + ' LIMIT 50', [nowIso]);
+  const publishedIds = [];
+  for (const r of rows) {
+    try {
+      const post = await claimPost(r.id, { dueBefore: nowIso });
+      if (!post) continue;
+      const { status } = await publishClaimedPost(post, { automatic: true });
+      if (status !== 'failed') publishedIds.push(r.id);
+    } catch (e) {
+      console.error('Auto-publish failed:', r.id, e);
+    }
+  }
+  return publishedIds;
+}
+
+// ================= ANALYTICS =================
+// Insights need an extra permission. Without it the counts still work, so a refusal means "unknown", not zero.
+async function readInsights(id, metric, token) {
+  try {
+    const { data = [] } = await getGraph(`${id}/insights`, { metric, access_token: token });
+    return Object.fromEntries(data.map((m) => [m.name, Number(m.values?.[0]?.value ?? m.total_value?.value) || 0]));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPostMetrics(platform, id, token) {
+  if (platform === 'instagram') {
+    const [counts, insights] = await Promise.all([
+      getGraph(id, { fields: 'like_count,comments_count', access_token: token }),
+      readInsights(id, 'views,shares', token),
+    ]);
+    return { impressions: insights?.views ?? null, likes: counts.like_count || 0, comments: counts.comments_count || 0, shares: insights?.shares || 0, clicks: 0 };
+  }
+  // Only page posts ("page_post") have shares and post insights; a bare video id does not
+  const isPagePost = id.includes('_');
+  const [counts, views, clicks] = await Promise.all([
+    getGraph(id, { fields: `${isPagePost ? 'reactions' : 'likes'}.limit(0).summary(total_count),comments.limit(0).summary(total_count)${isPagePost ? ',shares' : ''}`, access_token: token }),
+    isPagePost ? readInsights(id, 'post_media_view', token) : null,
+    isPagePost ? readInsights(id, 'post_clicks', token) : null,
+  ]);
+  return {
+    impressions: views?.post_media_view ?? null,
+    likes: (counts.reactions || counts.likes)?.summary?.total_count || 0,
+    comments: counts.comments?.summary?.total_count || 0,
+    shares: counts.shares?.count || 0,
+    clicks: clicks?.post_clicks || 0,
+  };
+}
+
+// Reads the numbers of recent Facebook and Instagram posts that were published from here
+export async function syncMetrics(ownerId = null, limit = 300) {
+  const summary = { updated: 0, failed: 0, viewsMissing: false };
+  if (!isDbReady()) return summary;
+  const since = new Date(Date.now() - METRICS_WINDOW_MS).toISOString();
+  const [posts] = await pool.query(
+    `SELECT id, owner_id, publish_results_json, metrics_json FROM posts
+     WHERE published_at >= ? AND publish_results_json LIKE '%meta-graph-live%' ${ownerId ? 'AND owner_id = ?' : ''}
+     ORDER BY published_at DESC LIMIT ?`,
+    ownerId ? [since, ownerId, limit] : [since, limit]
+  );
+  const [accounts] = await pool.query(
+    `SELECT * FROM social_accounts WHERE platform IN ('facebook', 'instagram') AND oauth_connected = 1 AND status <> 'reconnect_needed' ${ownerId ? 'AND owner_id = ?' : ''}`,
+    ownerId ? [ownerId] : []
+  );
+  const channels = new Map();
+  const totals = new Map();
+  await inBatches(accounts, async (account) => {
+    try {
+      const { id, token } = await findMetaCredentials(account);
+      channels.set(account.id, { account, token });
+      const { followers_count: followers } = await getGraph(id, { fields: 'followers_count', access_token: token });
+      if (Number.isFinite(followers)) await pool.query('UPDATE social_accounts SET followers_count = ? WHERE id = ?', [followers, account.id]);
+    } catch (err) {
+      console.error('Channel numbers failed:', account.id, err.code || err.message);
+    }
+  });
+
+  await inBatches(posts, async (post) => {
+    const stored = safeJsonParse(post.metrics_json, {});
+    const perChannel = { ...stored.channels };
+    let changed = false;
+    for (const result of safeJsonParse(post.publish_results_json, [])) {
+      const channel = channels.get(result.channel);
+      if (!result.ok || result.mode !== 'meta-graph-live' || channel?.account.owner_id !== post.owner_id) continue;
+      try {
+        const fresh = await fetchPostMetrics(result.platform, String(result.externalPostId), channel.token);
+        if (fresh.impressions === null) {
+          summary.viewsMissing = true;
+          fresh.impressions = perChannel[result.channel]?.impressions || 0;
+        }
+        perChannel[result.channel] = fresh;
+        changed = true;
+      } catch (err) {
+        summary.failed += 1;
+        console.error('Post numbers failed:', post.id, err.code || err.message);
+      }
+    }
+    for (const [id, m] of Object.entries(perChannel)) {
+      const t = totals.get(id) || { views: 0, interactions: 0 };
+      totals.set(id, { views: t.views + m.impressions, interactions: t.interactions + m.likes + m.comments + m.shares });
+    }
+    if (!changed) return;
+    const sum = Object.fromEntries(METRIC_KEYS.map((k) => [k, Object.values(perChannel).reduce((n, m) => n + (m[k] || 0), 0)]));
+    await pool.query('UPDATE posts SET metrics_json = ? WHERE id = ?', [JSON.stringify({ ...sum, channels: perChannel, syncedAt: new Date().toISOString() }), post.id]);
+    summary.updated += 1;
+  });
+
+  for (const [id, { views, interactions }] of totals) {
+    await pool.query('UPDATE social_accounts SET monthly_reach = ?, engagement_rate = ? WHERE id = ?', [views, views ? (interactions / views) * 100 : 0, id]);
+  }
+  return summary;
+}
+
+// ================= TOKEN RENEWAL =================
+async function flagReconnect(row, payload) {
+  const ids = payload?.accountIds?.length ? payload.accountIds : null;
+  const [result] = await pool.query(
+    `UPDATE social_accounts SET status = 'reconnect_needed', updated_at = ?
+     WHERE owner_id = ? AND platform = ? AND oauth_connected = 1 AND status = 'connected' AND ${ids ? 'id IN (?)' : 'business_id = ?'}`,
+    [new Date().toISOString(), row.owner_id, row.platform, ids || (row.business_id === 'default' ? '' : row.business_id)]
+  );
+  if (!result.affectedRows) return;
+  await pool.query(
+    `INSERT INTO activity_logs (id, owner_id, business_id, action, summary, platforms_json, created_at)
+     VALUES (?, ?, ?, 'channel_expired', ?, ?, ?)`,
+    [newId('log_'), row.owner_id, row.business_id === 'default' ? '' : row.business_id, `Connection to ${row.platform} expired. Connect it again.`, JSON.stringify([row.platform]), new Date().toISOString()]
+  );
+}
+
+// Renews expired tokens at most once a day, which keeps refresh tokens alive and reveals broken links.
+// Meta page tokens do not expire by date: a rejected one is flagged when publishing.
+export async function renewExpiredTokens() {
+  if (!isDbReady()) return;
+  const [rows] = await pool.query("SELECT * FROM oauth_tokens WHERE platform NOT IN ('facebook', 'instagram')");
+  for (const row of rows) {
+    try {
+      const savedAt = Date.parse(row.updated_at);
+      let payload;
+      try {
+        payload = decryptStoredToken(row.encrypted_payload);
+      } catch {
+        await flagReconnect(row, null);
+        continue;
+      }
+      const lifetimeMs = Number(payload.expires_in) * 1000;
+      if (!lifetimeMs || Date.now() < savedAt + Math.max(lifetimeMs, 20 * 3600_000)) continue;
+      const cfg = OAUTH_PROVIDERS[row.platform];
+      if (!payload.refresh_token) {
+        await flagReconnect(row, payload);
+        continue;
+      }
+      if (!process.env[cfg.envClientId] || !process.env[cfg.envClientSecret]) continue;
+
+      // Some refresh tokens work only once, so a single process may use it
+      const now = new Date().toISOString();
+      const [claim] = await pool.query('UPDATE oauth_tokens SET updated_at = ? WHERE id = ? AND updated_at = ?', [now, row.id, row.updated_at]);
+      if (!claim.affectedRows) continue;
+      const resp = await requestPlatformToken(row.platform, { grant_type: 'refresh_token', refresh_token: payload.refresh_token });
+      const fresh = await resp.json().catch(() => ({}));
+      if (resp.ok && fresh.access_token) {
+        await pool.query('UPDATE oauth_tokens SET encrypted_payload = ? WHERE id = ? AND updated_at = ?', [encryptJson({ ...payload, ...fresh }), row.id, now]);
+      } else if (resp.status < 500 && resp.status !== 429) {
+        await flagReconnect(row, payload);
+      }
+    } catch (err) {
+      console.error('Token renewal failed:', row.platform, err instanceof Error ? err.message : err);
+    }
+  }
+}
