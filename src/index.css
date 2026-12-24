@@ -632,6 +632,8 @@ select {
 }
 
 .status-scheduled,
+.status-publishing,
+.status-partial,
 .status-pending_approval,
 .status-invited {
   background: var(--amber-soft);
@@ -652,6 +654,27 @@ select {
   background: var(--danger-soft);
   color: var(--danger);
 }
+
+.publish-results {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.publish-results li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.publish-results .ok { color: var(--emerald); }
+.publish-results .warn { color: var(--amber); }
+.publish-results .bad { color: var(--danger); }
 
 /* Calendar Grid */
 .calendar-weekdays {

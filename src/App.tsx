@@ -35,6 +35,7 @@ import { OverviewView } from './components/OverviewView';
 import { TeamView } from './components/TeamView';
 import { TRANSLATIONS } from './i18n/translations';
 import { apiRequest, consumeLoginRedirect, exchangeLoginCode, fetchSession, logoutAccount } from './lib/api';
+import { mayDuplicate, publishErrorText, summarizePublish, type PublishResponse } from './lib/publishing';
 import {
   closeInAppBrowser,
   downloadAndInstallUpdate,
@@ -265,6 +266,14 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Long uploads finish in the background: follow them until they reach a final status
+  const publishingInBackground = livePosts.some((p) => p.status === 'publishing');
+  useEffect(() => {
+    if (!publishingInBackground) return;
+    const timer = setInterval(refreshWorkspace, 8000);
+    return () => clearInterval(timer);
+  }, [publishingInBackground, refreshWorkspace]);
+
   const handleOAuthOutcome = useCallback(
     (oauthStatus: string, oauthPlatform: string, importedStr: string | null, reason: string | null) => {
       setSection('channels');
@@ -275,6 +284,12 @@ export const App: React.FC = () => {
             lang === 'ar'
               ? `تمت المصادقة مع ${oauthPlatform} لكن لم يتم العثور على صفحات مرتبطة بحسابك أو حساب إنستجرام Business مرتبط بصفحة فيسبوك.`
               : `Authorized ${oauthPlatform}, but no linked Facebook Pages or Instagram Business accounts were returned.`
+          );
+        } else if (importedCount === 0) {
+          pushToast(
+            lang === 'ar'
+              ? `تمت المصادقة مع ${oauthPlatform} لكن مفيش قناة على الحساب ده.`
+              : `Authorized ${oauthPlatform}, but this account has no channel.`
           );
         } else {
           pushToast(
@@ -571,6 +586,7 @@ export const App: React.FC = () => {
       hashtags: string[];
       campaign?: string;
       firstComment?: string;
+      channelIds: SocialPost['channelIds'];
     },
     publishImmediately: boolean
   ) => {
@@ -579,7 +595,8 @@ export const App: React.FC = () => {
       let targetPostId = payload.id;
       const body = {
         ...payload,
-        status: publishImmediately ? 'scheduled' : payload.status,
+        // Saved as a draft first, so the scheduler cannot pick it up while it is being published
+        status: publishImmediately ? 'draft' : payload.status,
         businessId: activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '',
       };
 
@@ -593,8 +610,8 @@ export const App: React.FC = () => {
       if (publishImmediately && targetPostId) {
         setPublishingId(targetPostId);
         try {
-          await apiRequest(`/api/posts/${targetPostId}/publish`, { method: 'POST' });
-          pushToast(lang === 'ar' ? 'تم نشر المنشور بنجاح!' : 'Post published!');
+          const res = await apiRequest<PublishResponse>(`/api/posts/${targetPostId}/publish`, { method: 'POST' });
+          pushToast(summarizePublish(res, lang));
         } finally {
           setPublishingId(null);
         }
@@ -616,21 +633,31 @@ export const App: React.FC = () => {
       await refreshWorkspace();
       triggerHaptic(false);
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed to save post');
+      pushToast(publishErrorText(err, lang, 'Failed to save post'));
     }
   };
 
   const handlePublishExistingPost = async (post: SocialPost) => {
     if (!ensureSignedIn() || post.id.startsWith('preview-')) return;
+    if (
+      mayDuplicate(post) &&
+      !window.confirm(
+        lang === 'ar'
+          ? 'المحاولة اللي فاتت ممكن تكون وصلت للقناة. راجع القناة الأول. تنشر تاني؟'
+          : 'The last attempt may have reached the channel. Check it first. Publish again?'
+      )
+    ) {
+      return;
+    }
     setPublishingId(post.id);
     try {
-      await apiRequest(`/api/posts/${post.id}/publish`, { method: 'POST' });
-      await refreshWorkspace();
+      const res = await apiRequest<PublishResponse>(`/api/posts/${post.id}/publish`, { method: 'POST' });
       triggerHaptic(false);
-      pushToast(lang === 'ar' ? 'تم النشر بنجاح!' : 'Published!');
+      pushToast(summarizePublish(res, lang));
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Publish failed');
+      pushToast(publishErrorText(err, lang, 'Publish failed'));
     } finally {
+      await refreshWorkspace();
       setPublishingId(null);
     }
   };
@@ -853,6 +880,17 @@ export const App: React.FC = () => {
       body: { autoPublish: !acc.autoPublish },
     });
     await refreshWorkspace();
+  };
+
+  const handleSaveWebhook = async (acc: SocialAccount, webhookUrl: string) => {
+    if (!ensureSignedIn() || acc.id.startsWith('preview-')) return;
+    try {
+      await apiRequest(`/api/accounts/${acc.id}`, { method: 'PATCH', body: { webhookUrl } });
+      await refreshWorkspace();
+      pushToast(lang === 'ar' ? 'تم حفظ رابط الـ Webhook' : 'Webhook saved');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed to save webhook');
+    }
   };
 
   const handleDeleteChannel = async (id: string) => {
@@ -1556,6 +1594,7 @@ export const App: React.FC = () => {
               onRunScheduler={handleRunScheduler}
               onToggleStatus={handleToggleChannelStatus}
               onToggleAutoPublish={handleToggleAutoPublish}
+              onSaveWebhook={handleSaveWebhook}
               onDeleteChannel={handleDeleteChannel}
               onSaveServerUrl={(url) =>
                 pushToast(

@@ -16,7 +16,9 @@ import {
   type PlatformId,
   type SocialPost,
 } from '../types/social';
+import { canEdit, canPublish } from '../lib/publishing';
 import { PlatformBadge, PlatformIcon } from './PlatformBadge';
+import { PublishResults } from './PublishResults';
 
 interface CalendarViewProps {
   t: TranslationBundle;
@@ -185,6 +187,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <option value="all">{t.calendar.allStatuses}</option>
             <option value="scheduled">{t.statuses.scheduled}</option>
             <option value="published">{t.statuses.published}</option>
+            <option value="failed">{t.statuses.failed}</option>
+            <option value="partial">{t.statuses.partial}</option>
             <option value="pending_approval">{t.statuses.pending_approval}</option>
             <option value="draft">{t.statuses.draft}</option>
           </select>
@@ -341,12 +345,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     )}
                   </span>
                 </div>
+                <PublishResults post={post} lang={lang} />
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-secondary btn-sm" onClick={() => onEditPost(post)}>
-                  <Edit3 size={13} /> {t.actions.edit}
-                </button>
-                {post.status !== 'published' ? (
+                {canEdit(post) ? (
+                  <button className="btn btn-secondary btn-sm" onClick={() => onEditPost(post)}>
+                    <Edit3 size={13} /> {t.actions.edit}
+                  </button>
+                ) : null}
+                {canPublish(post) ? (
                   <button
                     className="btn btn-primary btn-sm"
                     disabled={publishingId === post.id}
@@ -396,18 +403,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 <PlatformBadge key={pl} platform={pl} lang={lang} />
               ))}
             </div>
+            <div style={{ marginBottom: 16 }}>
+              <PublishResults post={selectedPost} lang={lang} />
+            </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                className="btn btn-secondary"
-                onClick={() => {
-                  const target = selectedPost;
-                  setSelectedPost(null);
-                  onEditPost(target);
-                }}
-              >
-                <Edit3 size={14} /> {t.actions.edit}
-              </button>
-              {selectedPost.status !== 'published' ? (
+              {canEdit(selectedPost) ? (
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    const target = selectedPost;
+                    setSelectedPost(null);
+                    onEditPost(target);
+                  }}
+                >
+                  <Edit3 size={14} /> {t.actions.edit}
+                </button>
+              ) : null}
+              {canPublish(selectedPost) ? (
                 <button
                   className="btn btn-primary"
                   disabled={publishingId === selectedPost.id}

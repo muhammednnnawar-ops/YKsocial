@@ -74,6 +74,19 @@ export interface PostMetrics {
   clicks: number;
 }
 
+export interface PublishResult {
+  channel: string;
+  platform: PlatformId;
+  name?: string;
+  ok: boolean;
+  code?: string;
+  detail?: string;
+  warning?: string;
+  mode?: 'meta-graph-live' | 'webhook-live';
+  externalPostId?: string;
+  at?: string;
+}
+
 export interface SocialPost {
   id: string;
   ownerId: string;
@@ -81,7 +94,7 @@ export interface SocialPost {
   title: string;
   content: string;
   platforms: PlatformId[];
-  status: 'draft' | 'pending_approval' | 'scheduled' | 'published' | 'failed';
+  status: 'draft' | 'pending_approval' | 'scheduled' | 'publishing' | 'published' | 'partial' | 'failed';
   scheduledAt?: string;
   publishedAt?: string;
   mediaUrl?: string;
@@ -90,6 +103,8 @@ export interface SocialPost {
   campaign?: string;
   firstComment?: string;
   approvalNote?: string;
+  channelIds?: Partial<Record<PlatformId, string[]>>;
+  publishResults?: PublishResult[];
   metrics: PostMetrics;
   createdAt: string;
   updatedAt: string;

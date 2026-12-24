@@ -1,8 +1,8 @@
 {
-  "version": "2.2.0",
-  "versionCode": 3,
+  "version": "2.3.0",
+  "versionCode": 4,
   "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
-  "releaseNotesAr": "تحديث أمني مهم: تأمين تسجيل الدخول وربط القنوات. مطلوب لتسجيل الدخول عبر Google وFacebook ولربط القنوات.",
-  "releaseNotesEn": "Important security update for sign-in and channel linking. Required for Google and Facebook sign-in and for connecting channels.",
+  "releaseNotesAr": "إصلاح النشر: اختيار القناة، ونتيجة واضحة لكل قناة، ومنع تكرار المنشور، ودعم الفيديو والتعليق الأول.",
+  "releaseNotesEn": "Publishing fixes: choose the channel, see a clear result for each one, no duplicate posts, and support for videos and first comments.",
   "forceUpdate": false
 }

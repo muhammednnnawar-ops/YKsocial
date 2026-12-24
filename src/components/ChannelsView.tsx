@@ -28,6 +28,7 @@ import {
   type PlatformId,
   type SocialAccount,
 } from '../types/social';
+import { DIRECT_PUBLISH_PLATFORMS } from '../lib/publishing';
 import { PlatformBadge } from './PlatformBadge';
 
 export interface PlatformIntegrationStatus {
@@ -103,6 +104,7 @@ interface ChannelsViewProps {
   onRunScheduler: () => Promise<void>;
   onToggleStatus: (acc: SocialAccount) => Promise<void>;
   onToggleAutoPublish: (acc: SocialAccount) => Promise<void>;
+  onSaveWebhook: (acc: SocialAccount, webhookUrl: string) => Promise<void>;
   onDeleteChannel: (id: string) => Promise<void>;
   onSaveServerUrl: (url: string) => void;
 }
@@ -117,6 +119,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   onRunScheduler,
   onToggleStatus,
   onToggleAutoPublish,
+  onSaveWebhook,
   onDeleteChannel,
   onSaveServerUrl,
 }) => {
@@ -127,6 +130,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   const [followers, setFollowers] = useState('12500');
   const [autoPublish, setAutoPublish] = useState(true);
   const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookEdit, setWebhookEdit] = useState<{ id: string; url: string } | null>(null);
   const [serverInput, setServerInput] = useState(() => getCustomServerUrl());
   const [runningCron, setRunningCron] = useState(false);
   const [expandedPlatform, setExpandedPlatform] = useState<PlatformId | null>(null);
@@ -274,6 +278,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                     <Link2 size={13} /> {isAr ? 'ربط سريع' : 'Quick Link'}
                   </button>
                 </div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {DIRECT_PUBLISH_PLATFORMS.includes(pl.id)
+                    ? isAr ? 'نشر مباشر بعد ربط OAuth' : 'Publishes directly after OAuth'
+                    : isAr ? 'النشر عن طريق Webhook بس. الربط بـ OAuth بيعرّف الحساب من غير نشر' : 'Publishes through a webhook only. OAuth identifies the account but does not publish'}
+                </div>
 
                 <button
                   type="button"
@@ -379,6 +388,44 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                       Webhook: {acc.webhookUrl}
                     </div>
                   ) : null}
+                  {!acc.webhookUrl && !(acc.oauthConnected && DIRECT_PUBLISH_PLATFORMS.includes(acc.platform)) ? (
+                    <div style={{ fontSize: 12, color: 'var(--amber)', marginTop: 4 }}>
+                      {isAr ? 'القناة دي مش هتنشر من غير رابط Webhook' : 'This channel cannot publish without a webhook URL'}
+                    </div>
+                  ) : null}
+                  {webhookEdit?.id === acc.id ? (
+                    <form
+                      style={{ display: 'flex', gap: 6, marginTop: 8 }}
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        await onSaveWebhook(acc, webhookEdit.url.trim());
+                        setWebhookEdit(null);
+                      }}
+                    >
+                      <input
+                        className="input"
+                        dir="ltr"
+                        type="url"
+                        placeholder="https://"
+                        maxLength={300}
+                        value={webhookEdit.url}
+                        onChange={(e) => setWebhookEdit({ id: acc.id, url: e.target.value })}
+                        aria-label="Webhook URL"
+                      />
+                      <button type="submit" className="btn btn-primary btn-sm" aria-label={isAr ? 'حفظ' : 'Save'}>
+                        <Check size={13} />
+                      </button>
+                    </form>
+                  ) : acc.oauthConnected && DIRECT_PUBLISH_PLATFORMS.includes(acc.platform) ? null : (
+                    <button
+                      type="button"
+                      className="text-link-btn"
+                      style={{ fontSize: 12, marginTop: 4 }}
+                      onClick={() => setWebhookEdit({ id: acc.id, url: acc.webhookUrl || '' })}
+                    >
+                      {acc.webhookUrl ? (isAr ? 'تعديل الـ Webhook' : 'Edit webhook') : isAr ? 'إضافة Webhook' : 'Add webhook'}
+                    </button>
+                  )}
                 </div>
 
                 <label
@@ -406,10 +453,16 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   <button
                     className="btn btn-secondary btn-sm"
                     style={{ flex: 1 }}
-                    onClick={() => onToggleStatus(acc)}
+                    onClick={() =>
+                      acc.status === 'reconnect_needed' && acc.oauthConnected ? onStartOAuth(acc.platform) : onToggleStatus(acc)
+                    }
                   >
                     {acc.status === 'connected' ? <Pause size={13} /> : <Play size={13} />}
-                    {acc.status === 'connected' ? t.channels.paused : t.channels.connected}
+                    {acc.status === 'connected'
+                      ? isAr ? 'إيقاف مؤقت' : 'Pause'
+                      : acc.status === 'paused'
+                        ? isAr ? 'تشغيل' : 'Resume'
+                        : isAr ? 'إعادة الربط' : 'Reconnect'}
                   </button>
                   <button
                     className="btn btn-danger-soft btn-sm"
