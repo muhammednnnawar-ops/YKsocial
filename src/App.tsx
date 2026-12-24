@@ -34,7 +34,7 @@ import { MediaLibraryView } from './components/MediaLibraryView';
 import { OverviewView } from './components/OverviewView';
 import { TeamView } from './components/TeamView';
 import { TRANSLATIONS } from './i18n/translations';
-import { apiRequest, fetchSession, logoutAccount, setAuthToken } from './lib/api';
+import { apiRequest, consumeLoginRedirect, exchangeLoginCode, fetchSession, logoutAccount } from './lib/api';
 import {
   closeInAppBrowser,
   downloadAndInstallUpdate,
@@ -296,40 +296,45 @@ export const App: React.FC = () => {
     [lang, pushToast, refreshWorkspace]
   );
 
-  // Bootstrap JWT session (including OAuth callback ?auth_token=) on app start
+  // The provider sent the user back: finish linking the channel with the signed-in session
+  const finishChannelOAuth = useCallback(
+    async (platform: string, ticket: string) => {
+      try {
+        const res = await apiRequest<{ imported: number }>('/api/oauth/complete', {
+          method: 'POST',
+          body: { ticket },
+        });
+        handleOAuthOutcome('success', platform, String(res.imported), null);
+      } catch (err) {
+        handleOAuthOutcome('error', platform, null, err instanceof Error ? err.message : null);
+      }
+    },
+    [handleOAuthOutcome]
+  );
+
+  // Bootstrap JWT session (including the social sign-in return) on app start
   useEffect(() => {
     let mounted = true;
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const authToken = params.get('auth_token');
-      const authProvider = params.get('auth_provider');
-      const authError = params.get('auth_error');
-      if (authToken) {
-        setAuthToken(authToken);
-        params.delete('auth_token');
-        params.delete('auth_provider');
-        const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
-        window.history.replaceState({}, '', cleanUrl);
-        if (authProvider) {
-          pushToast(
-            lang === 'ar'
-              ? `تم تسجيل الدخول عبر ${authProvider} بنجاح!`
-              : `Signed in with ${authProvider}!`
-          );
+    consumeLoginRedirect()
+      .then((redirect) => {
+        if (mounted && !redirect.announced) {
+          redirect.announced = true;
+          if (redirect.status === 'success') {
+            pushToast(
+              lang === 'ar'
+                ? `تم تسجيل الدخول عبر ${redirect.provider} بنجاح!`
+                : `Signed in with ${redirect.provider}!`
+            );
+          } else {
+            pushToast(
+              lang === 'ar'
+                ? `تعذر تسجيل الدخول عبر ${redirect.provider}. حاول مرة أخرى.`
+                : `Sign-in with ${redirect.provider} failed. Please try again.`
+            );
+          }
         }
-      } else if (authError) {
-        params.delete('auth_error');
-        const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
-        window.history.replaceState({}, '', cleanUrl);
-        pushToast(
-          lang === 'ar'
-            ? `تعذر تسجيل الدخول عبر ${authError}. حاول مرة أخرى.`
-            : `Sign-in with ${authError} failed. Please try again.`
-        );
-      }
-    }
-
-    fetchSession()
+        return fetchSession();
+      })
       .then(({ user: sessionUser, appSettings }) => {
         if (!mounted) return;
         setUser(sessionUser);
@@ -355,8 +360,13 @@ export const App: React.FC = () => {
         if (parsed.protocol !== 'novelsocial:') return;
         closeInAppBrowser();
 
-        // Channel OAuth return (novelsocial://oauth?oauth=success&platform=facebook&imported=1)
+        // Channel OAuth return (novelsocial://oauth?oauth=pending&platform=facebook&ticket=...)
         const oauthStatus = parsed.searchParams.get('oauth');
+        const ticket = parsed.searchParams.get('ticket');
+        if (oauthStatus === 'pending' && ticket) {
+          finishChannelOAuth(parsed.searchParams.get('platform') || '', ticket);
+          return;
+        }
         if (oauthStatus) {
           handleOAuthOutcome(
             oauthStatus,
@@ -367,14 +377,14 @@ export const App: React.FC = () => {
           return;
         }
 
-        // Social Sign-In return (novelsocial://auth?auth_token=...)
-        const authToken = parsed.searchParams.get('auth_token');
+        // Social Sign-In return (novelsocial://auth?auth_code=...)
+        const authCode = parsed.searchParams.get('auth_code');
         const authProvider = parsed.searchParams.get('auth_provider');
         const authError = parsed.searchParams.get('auth_error');
-        if (authToken) {
-          setAuthToken(authToken);
+        if (authCode) {
           setAuthModalMode(null);
-          fetchSession()
+          exchangeLoginCode(authCode)
+            .then(fetchSession)
             .then(({ user: sessionUser, appSettings }) => {
               if (sessionUser) {
                 setUser(sessionUser);
@@ -387,7 +397,13 @@ export const App: React.FC = () => {
                 );
               }
             })
-            .catch(() => {});
+            .catch(() => {
+              pushToast(
+                lang === 'ar'
+                  ? `تعذر تسجيل الدخول عبر ${authProvider || 'OAuth'}.`
+                  : `Sign-in with ${authProvider || 'OAuth'} failed.`
+              );
+            });
         } else if (authError) {
           pushToast(
             lang === 'ar'
@@ -399,7 +415,7 @@ export const App: React.FC = () => {
         // ignore malformed deep links
       }
     });
-  }, [handleOAuthOutcome, lang, pushToast, refreshWorkspace]);
+  }, [finishChannelOAuth, handleOAuthOutcome, lang, pushToast, refreshWorkspace]);
 
   // Handle Web OAuth 2.0 callback return query params
   useEffect(() => {
@@ -409,8 +425,11 @@ export const App: React.FC = () => {
     const oauthPlatform = params.get('platform') || '';
     const importedStr = params.get('imported');
     const reason = params.get('reason');
+    const ticket = params.get('ticket');
     if (oauthStatus) {
-      handleOAuthOutcome(oauthStatus, oauthPlatform, importedStr, reason);
+      if (oauthStatus === 'pending' && ticket) finishChannelOAuth(oauthPlatform, ticket);
+      else handleOAuthOutcome(oauthStatus, oauthPlatform, importedStr, reason);
+      params.delete('ticket');
       params.delete('oauth');
       params.delete('platform');
       params.delete('imported');
@@ -418,7 +437,7 @@ export const App: React.FC = () => {
       const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
       window.history.replaceState({}, '', nextUrl);
     }
-  }, [handleOAuthOutcome]);
+  }, [finishChannelOAuth, handleOAuthOutcome]);
 
   // Multi-Business resolution & filtering
   const allBusinesses = user ? liveBusinesses : PREVIEW_BUSINESSES;
