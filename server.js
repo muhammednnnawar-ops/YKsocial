@@ -286,14 +286,14 @@ const OAUTH_PROVIDERS = {
     envClientSecret: 'META_APP_SECRET',
     authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
     tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
-    scope: process.env.META_FB_SCOPES || 'pages_show_list,pages_read_engagement,pages_manage_posts',
+    scope: process.env.META_FB_SCOPES || 'pages_show_list,pages_read_engagement,pages_manage_posts,business_management',
   },
   instagram: {
     envClientId: 'META_APP_ID',
     envClientSecret: 'META_APP_SECRET',
     authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
     tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
-    scope: process.env.META_IG_SCOPES || 'pages_show_list,instagram_basic,instagram_content_publish',
+    scope: process.env.META_IG_SCOPES || 'pages_show_list,pages_read_engagement,instagram_basic,instagram_content_publish,business_management',
   },
   tiktok: {
     envClientId: 'TIKTOK_CLIENT_KEY',
@@ -1367,6 +1367,9 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
 
         const pageFields = 'id,name,access_token,fan_count,instagram_business_account{id,username,name,followers_count},connected_instagram_account{id,username,name,followers_count}';
         const pagesMap = new Map();
+        const igMap = new Map();
+
+        // 1. Direct pages via /me/accounts (paginated)
         let nextPagesUrl = `https://graph.facebook.com/v21.0/me/accounts?${new URLSearchParams({
           fields: pageFields,
           limit: '100',
@@ -1382,6 +1385,29 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
             }
           }
           nextPagesUrl = pagesJson?.paging?.next || '';
+        }
+
+        // 2. Business Portfolio pages & IG accounts via /me/businesses (requires business_management)
+        try {
+          const bizUrl = `https://graph.facebook.com/v21.0/me/businesses?${new URLSearchParams({
+            fields: `id,name,owned_pages.limit(100){${pageFields}},client_pages.limit(100){${pageFields}},owned_instagram_accounts.limit(100){id,username,name,followers_count}`,
+            limit: '50',
+            access_token: userAccessToken,
+          }).toString()}`;
+          const bizResp = await fetch(bizUrl);
+          const bizJson = await bizResp.json().catch(() => ({}));
+          if (Array.isArray(bizJson.data)) {
+            for (const biz of bizJson.data) {
+              for (const p of [...(biz.owned_pages?.data || []), ...(biz.client_pages?.data || [])]) {
+                if (p?.id && !pagesMap.has(p.id)) pagesMap.set(p.id, p);
+              }
+              for (const igAcc of biz.owned_instagram_accounts?.data || []) {
+                if (igAcc?.id && !igMap.has(igAcc.id)) igMap.set(igAcc.id, { ig: igAcc, pageName: biz.name || '' });
+              }
+            }
+          }
+        } catch (bizErr) {
+          console.error('Meta businesses fetch warning:', bizErr);
         }
 
         const pages = Array.from(pagesMap.values());
@@ -1401,15 +1427,19 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
           }
           const ig = page.instagram_business_account || page.connected_instagram_account;
           if (ig?.id) {
-            const igId = `ig_${state.uid}_${ig.id}`;
-            await pool.query(
-              `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
-               VALUES (?, ?, ?, 'instagram', ?, ?, 'connected', ?, 0, 0, 1, 1, ?, ?)
-               ON DUPLICATE KEY UPDATE business_id=VALUES(business_id), display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
-              [igId, state.uid, state.businessId || '', (ig.username ? `@${ig.username}` : `@ig_${ig.id}`).slice(0, 80), String(ig.name || ig.username || page.name || 'Instagram Business').slice(0, 100), Number(ig.followers_count) || 0, now, now]
-            );
-            importedCount += 1;
+            igMap.set(ig.id, { ig, pageName: page.name || '' });
           }
+        }
+
+        for (const { ig, pageName } of igMap.values()) {
+          const igId = `ig_${state.uid}_${ig.id}`;
+          await pool.query(
+            `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
+             VALUES (?, ?, ?, 'instagram', ?, ?, 'connected', ?, 0, 0, 1, 1, ?, ?)
+             ON DUPLICATE KEY UPDATE business_id=VALUES(business_id), display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
+            [igId, state.uid, state.businessId || '', (ig.username ? `@${ig.username}` : `@ig_${ig.id}`).slice(0, 80), String(ig.name || ig.username || pageName || 'Instagram Business').slice(0, 100), Number(ig.followers_count) || 0, now, now]
+          );
+          importedCount += 1;
         }
       } catch (metaErr) {
         console.error('Meta import warning:', metaErr);
