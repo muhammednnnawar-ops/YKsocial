@@ -19,6 +19,7 @@ import {
   Sparkles,
   Sun,
   Users2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { AdminView } from './components/AdminView';
@@ -34,7 +35,18 @@ import { MediaLibraryView } from './components/MediaLibraryView';
 import { OverviewView } from './components/OverviewView';
 import { TeamView } from './components/TeamView';
 import { TRANSLATIONS } from './i18n/translations';
-import { apiRequest, consumeLoginRedirect, exchangeLoginCode, fetchSession, logoutAccount } from './lib/api';
+import {
+  apiRequest,
+  consumeLoginRedirect,
+  exchangeLoginCode,
+  fetchSession,
+  getWorkspaceId,
+  logoutAccount,
+  MAINTENANCE_EVENT,
+  setWorkspaceId,
+  WORKSPACE_DENIED_EVENT,
+} from './lib/api';
+import { clearComposerDraft } from './lib/composerDraft';
 import { mayDuplicate, publishErrorText, summarizePublish, type PublishResponse } from './lib/publishing';
 import {
   closeInAppBrowser,
@@ -67,13 +79,16 @@ import type {
   InboxItem,
   Language,
   MediaAsset,
+  Membership,
   NavSection,
+  Permission,
   PlatformId,
   SocialAccount,
   SocialPost,
   TeamMember,
   ThemeMode,
   UserProfile,
+  WorkspaceInfo,
 } from './types/social';
 
 interface ToastItem {
@@ -81,7 +96,11 @@ interface ToastItem {
   text: string;
 }
 
+const INVITE_KEY = 'novel_social_invite';
+
 interface WorkspacePayload {
+  workspace?: WorkspaceInfo;
+  memberships?: Membership[];
   businesses: Business[];
   accounts: SocialAccount[];
   posts: SocialPost[];
@@ -121,6 +140,9 @@ export const App: React.FC = () => {
   const [liveMedia, setLiveMedia] = useState<MediaAsset[]>([]);
   const [liveTeam, setLiveTeam] = useState<TeamMember[]>([]);
   const [liveLogs, setLiveLogs] = useState<ActivityLog[]>([]);
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [memberships, setMemberships] = useState<Membership[]>([]);
+  const [maintenance, setMaintenance] = useState(false);
   const [integrations, setIntegrations] = useState<PlatformIntegrationStatus[]>([]);
 
   const [selectedBusinessId, setSelectedBusinessId] = useState<string>('');
@@ -247,11 +269,16 @@ export const App: React.FC = () => {
   }, [availableUpdate?.forceUpdate, mobileDrawerOpen, section, updateModalOpen]);
 
   const refreshWorkspace = useCallback(async () => {
+    const requested = getWorkspaceId();
     try {
       const [ws, intRes] = await Promise.all([
         apiRequest<WorkspacePayload>('/api/workspace'),
         apiRequest<{ platforms: PlatformIntegrationStatus[] }>('/api/integrations/status').catch(() => null),
       ]);
+      // The user switched to another workspace while this was loading
+      if (getWorkspaceId() !== requested) return;
+      setWorkspace(ws.workspace || null);
+      setMemberships(ws.memberships || []);
       setLiveBusinesses(ws.businesses || []);
       setLiveAccounts(ws.accounts || []);
       setLivePosts(ws.posts || []);
@@ -265,6 +292,53 @@ export const App: React.FC = () => {
       console.error('Workspace refresh failed:', err);
     }
   }, []);
+
+  useEffect(() => {
+    const onMaintenance = () => setMaintenance(true);
+    const onDenied = () => {
+      pushToast(lang === 'ar' ? 'مبقاش ليك صلاحية على مساحة العمل دي، رجعناك لمساحتك' : 'You no longer have access to that workspace. Back to your own');
+      setSelectedBusinessId('');
+      setSection('overview');
+      refreshWorkspace();
+    };
+    window.addEventListener(MAINTENANCE_EVENT, onMaintenance);
+    window.addEventListener(WORKSPACE_DENIED_EVENT, onDenied);
+    return () => {
+      window.removeEventListener(MAINTENANCE_EVENT, onMaintenance);
+      window.removeEventListener(WORKSPACE_DENIED_EVENT, onDenied);
+    };
+  }, [lang, pushToast, refreshWorkspace]);
+
+  // Keep the invitation from the link until the invited person is signed in
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('invite');
+    if (!token) return;
+    sessionStorage.setItem(INVITE_KEY, token);
+    params.delete('invite');
+    const query = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${query ? `?${query}` : ''}`);
+  }, []);
+
+  const userId = user?.uid;
+  useEffect(() => {
+    const token = sessionStorage.getItem(INVITE_KEY);
+    if (!token || !authReady) return;
+    if (!userId) {
+      setAuthModalMode('signup');
+      return;
+    }
+    sessionStorage.removeItem(INVITE_KEY);
+    apiRequest<{ workspaceId: string }>('/api/team/accept', { method: 'POST', body: { token } })
+      .then((res) => {
+        setWorkspaceId(res.workspaceId);
+        setSelectedBusinessId('');
+        pushToast(lang === 'ar' ? 'انضميت للفريق! دي مساحة العمل بتاعتهم' : 'You joined the team! This is their workspace');
+        return refreshWorkspace();
+      })
+      .catch((err) => pushToast(publishErrorText(err, lang, 'Could not accept the invitation')));
+    // Runs once per sign-in, not when the language changes
+  }, [authReady, userId]);
 
   // Long uploads finish in the background: follow them until they reach a final status
   const publishingInBackground = livePosts.some((p) => p.status === 'publishing');
@@ -503,6 +577,11 @@ export const App: React.FC = () => {
 
   const handleSignOut = () => {
     logoutAccount();
+    clearComposerDraft();
+    setEditingPost(null);
+    setWorkspace(null);
+    setMemberships([]);
+    setMaintenance(false);
     setUser(null);
     setPreviewMode(false);
     setLiveBusinesses([]);
@@ -515,6 +594,37 @@ export const App: React.FC = () => {
     setIntegrations([]);
     setSection('overview');
   };
+
+  const may = (permission: Permission) => !user || !workspace || workspace.permissions.includes(permission);
+
+  const switchWorkspace = (id: string) => {
+    setWorkspaceId(id);
+    setSelectedBusinessId('');
+    setEditingPost(null);
+    setSection('overview');
+    refreshWorkspace();
+  };
+
+  const retryAfterMaintenance = async () => {
+    setMaintenance(false);
+    const session = await fetchSession();
+    if (!session.user) return;
+    setUser(session.user);
+    refreshWorkspace();
+  };
+
+  /** Runs an action, tells the user when it fails, and says whether it worked. */
+  const attempt = async (action: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await action();
+      return true;
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Something went wrong'));
+      return false;
+    }
+  };
+
+  const confirmDelete = (ar: string, en: string) => window.confirm(lang === 'ar' ? ar : en);
 
   // ================= WORKSPACE ACTIONS =================
   const handleLoadStarter = async () => {
@@ -563,6 +673,17 @@ export const App: React.FC = () => {
 
   const handleDeleteBusiness = async (id: string) => {
     if (!ensureSignedIn() || id.startsWith('preview-')) return;
+    const name = allBusinesses.find((b) => b.id === id)?.name || '';
+    const count = (items: { businessId?: string }[]) => items.filter((i) => i.businessId === id).length;
+    const [nPosts, nChannels, nMessages, nFiles, nMembers] = [allPosts, allAccounts, allInbox, allMedia, allTeam].map(count);
+    if (
+      !confirmDelete(
+        `تحذف "${name}" وكل اللي جواه؟\n\nمنشورات: ${nPosts}\nقنوات: ${nChannels}\nرسايل: ${nMessages}\nملفات: ${nFiles}\nأعضاء فريق: ${nMembers}\n\nالمنشورات المجدولة مش هتتنشر، ومينفعش ترجع في الحذف.`,
+        `Delete "${name}" and everything in it?\n\nPosts: ${nPosts}\nChannels: ${nChannels}\nMessages: ${nMessages}\nFiles: ${nFiles}\nTeam members: ${nMembers}\n\nScheduled posts will not be published. This cannot be undone.`
+      )
+    ) {
+      return;
+    }
     try {
       await apiRequest(`/api/businesses/${id}`, { method: 'DELETE' });
       if (selectedBusinessId === id) setSelectedBusinessId('');
@@ -589,8 +710,8 @@ export const App: React.FC = () => {
       channelIds: SocialPost['channelIds'];
     },
     publishImmediately: boolean
-  ) => {
-    if (!ensureSignedIn()) return;
+  ): Promise<boolean> => {
+    if (!ensureSignedIn()) return false;
     try {
       let targetPostId = payload.id;
       const body = {
@@ -612,6 +733,10 @@ export const App: React.FC = () => {
         try {
           const res = await apiRequest<PublishResponse>(`/api/posts/${targetPostId}/publish`, { method: 'POST' });
           pushToast(summarizePublish(res, lang));
+        } catch (err) {
+          // The post itself is saved. Keeping it in the composer would create a second copy on the next try
+          const reason = publishErrorText(err, lang, 'Publish failed');
+          pushToast(lang === 'ar' ? `المنشور اتحفظ في التقويم، لكن النشر ما كملش: ${reason}` : `Saved in the calendar, but publishing did not finish: ${reason}`);
         } finally {
           setPublishingId(null);
         }
@@ -632,8 +757,10 @@ export const App: React.FC = () => {
       setComposerDate(undefined);
       await refreshWorkspace();
       triggerHaptic(false);
+      return true;
     } catch (err) {
       pushToast(publishErrorText(err, lang, 'Failed to save post'));
+      return false;
     }
   };
 
@@ -664,24 +791,32 @@ export const App: React.FC = () => {
 
   const handleApprovePost = async (post: SocialPost) => {
     if (!ensureSignedIn() || post.id.startsWith('preview-')) return;
-    await apiRequest(`/api/posts/${post.id}`, { method: 'PATCH', body: { status: 'scheduled' } });
+    if (!(await attempt(() => apiRequest(`/api/posts/${post.id}`, { method: 'PATCH', body: { status: 'scheduled' } })))) return;
     await refreshWorkspace();
     pushToast(lang === 'ar' ? 'تمت الموافقة وجدولة المنشور' : 'Post approved & scheduled');
   };
 
   const handleRejectPost = async (post: SocialPost, note = '') => {
     if (!ensureSignedIn() || post.id.startsWith('preview-')) return;
-    await apiRequest(`/api/posts/${post.id}`, {
-      method: 'PATCH',
-      body: { status: 'draft', approvalNote: note },
-    });
+    const body = { status: 'draft', approvalNote: note };
+    if (!(await attempt(() => apiRequest(`/api/posts/${post.id}`, { method: 'PATCH', body })))) return;
     await refreshWorkspace();
     pushToast(lang === 'ar' ? 'تمت إعادة المنشور للمسودة' : 'Returned to draft');
   };
 
   const handleDeletePost = async (postId: string) => {
     if (!ensureSignedIn() || postId.startsWith('preview-')) return;
-    await apiRequest(`/api/posts/${postId}`, { method: 'DELETE' });
+    const post = allPosts.find((p) => p.id === postId);
+    const live = post?.status === 'published' || post?.status === 'partial';
+    if (
+      !confirmDelete(
+        `تحذف المنشور "${post?.title || ''}"؟${live ? '\n\nهيتحذف من هنا بس، وهيفضل موجود على المنصات.' : ''}\n\nمينفعش ترجع في الحذف.`,
+        `Delete the post "${post?.title || ''}"?${live ? '\n\nIt is only removed from here and stays on the platforms.' : ''}\n\nThis cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    if (!(await attempt(() => apiRequest(`/api/posts/${postId}`, { method: 'DELETE' })))) return;
     await refreshWorkspace();
     pushToast(lang === 'ar' ? 'تم حذف المنشور' : 'Post deleted');
   };
@@ -716,19 +851,29 @@ export const App: React.FC = () => {
     };
   };
 
-  const handleReplyInbox = async (item: InboxItem, replyText: string) => {
-    if (!ensureSignedIn() || item.id.startsWith('preview-')) return;
-    await apiRequest(`/api/inbox/${item.id}`, {
-      method: 'PATCH',
-      body: { replyText, status: 'replied' },
+  const handleReplyInbox = async (item: InboxItem, replyText: string): Promise<boolean> => {
+    if (!ensureSignedIn() || item.id.startsWith('preview-')) return false;
+    let replyStatus: InboxItem['replyStatus'];
+    const stored = await attempt(async () => {
+      ({ replyStatus } = await apiRequest<{ replyStatus: InboxItem['replyStatus'] }>(`/api/inbox/${item.id}`, {
+        method: 'PATCH',
+        body: { replyText },
+      }));
     });
+    if (!stored) return false;
     await refreshWorkspace();
-    pushToast(lang === 'ar' ? 'تم إرسال الرد' : 'Reply sent');
+    const messages = {
+      sent: ['تم إرسال الرد', 'Reply sent'],
+      failed: ['الرد اتحفظ، لكن الإرسال فشل', 'Reply saved, but sending it failed'],
+      saved: ['الرد اتحفظ هنا بس، ما اتبعتش للعميل', 'Reply saved here only. It was not sent to the customer'],
+    };
+    pushToast(messages[replyStatus || 'saved'][lang === 'ar' ? 0 : 1]);
+    return true;
   };
 
   const handleArchiveInbox = async (item: InboxItem) => {
     if (!ensureSignedIn() || item.id.startsWith('preview-')) return;
-    await apiRequest(`/api/inbox/${item.id}`, { method: 'PATCH', body: { status: 'archived' } });
+    await attempt(() => apiRequest(`/api/inbox/${item.id}`, { method: 'PATCH', body: { status: 'archived' } }));
     await refreshWorkspace();
   };
 
@@ -807,7 +952,17 @@ export const App: React.FC = () => {
 
   const handleDeleteMedia = async (id: string) => {
     if (!ensureSignedIn() || id.startsWith('preview-')) return;
-    await apiRequest(`/api/media/${id}`, { method: 'DELETE' });
+    const asset = allMedia.find((m) => m.id === id);
+    const used = allPosts.filter((p) => p.mediaUrl && p.mediaUrl === asset?.url).length;
+    if (
+      !confirmDelete(
+        `تحذف "${asset?.title || ''}" من المكتبة؟${used ? `\n\nالملف مستخدم في ${used} منشور، وهيفضل شغال فيهم.` : '\n\nمينفعش ترجع في الحذف.'}`,
+        `Delete "${asset?.title || ''}" from the library?${used ? `\n\n${used} post(s) use this file and will keep it.` : '\n\nThis cannot be undone.'}`
+      )
+    ) {
+      return;
+    }
+    await attempt(() => apiRequest(`/api/media/${id}`, { method: 'DELETE' }));
     await refreshWorkspace();
   };
 
@@ -869,16 +1024,13 @@ export const App: React.FC = () => {
   const handleToggleChannelStatus = async (acc: SocialAccount) => {
     if (!ensureSignedIn() || acc.id.startsWith('preview-')) return;
     const nextStatus = acc.status === 'connected' ? 'paused' : 'connected';
-    await apiRequest(`/api/accounts/${acc.id}`, { method: 'PATCH', body: { status: nextStatus } });
+    await attempt(() => apiRequest(`/api/accounts/${acc.id}`, { method: 'PATCH', body: { status: nextStatus } }));
     await refreshWorkspace();
   };
 
   const handleToggleAutoPublish = async (acc: SocialAccount) => {
     if (!ensureSignedIn() || acc.id.startsWith('preview-')) return;
-    await apiRequest(`/api/accounts/${acc.id}`, {
-      method: 'PATCH',
-      body: { autoPublish: !acc.autoPublish },
-    });
+    await attempt(() => apiRequest(`/api/accounts/${acc.id}`, { method: 'PATCH', body: { autoPublish: !acc.autoPublish } }));
     await refreshWorkspace();
   };
 
@@ -895,7 +1047,19 @@ export const App: React.FC = () => {
 
   const handleDeleteChannel = async (id: string) => {
     if (!ensureSignedIn() || id.startsWith('preview-')) return;
-    await apiRequest(`/api/accounts/${id}`, { method: 'DELETE' });
+    const channel = allAccounts.find((a) => a.id === id);
+    const waiting = allPosts.filter(
+      (p) => ['scheduled', 'pending_approval'].includes(p.status) && channel && p.platforms.includes(channel.platform)
+    ).length;
+    if (
+      !confirmDelete(
+        `تحذف قناة "${channel?.displayName || ''}"؟${waiting ? `\n\nفيه ${waiting} منشور مستني على المنصة دي وممكن ما يتنشرش.` : ''}\n\nعشان ترجّعها هتحتاج تربطها من جديد.`,
+        `Delete the channel "${channel?.displayName || ''}"?${waiting ? `\n\n${waiting} waiting post(s) target this platform and may not be published.` : ''}\n\nTo use it again you will have to link it again.`
+      )
+    ) {
+      return;
+    }
+    await attempt(() => apiRequest(`/api/accounts/${id}`, { method: 'DELETE' }));
     await refreshWorkspace();
   };
 
@@ -904,22 +1068,54 @@ export const App: React.FC = () => {
     email: string;
     role: TeamMember['role'];
     assignedPlatforms: PlatformId[];
-  }) => {
-    if (!ensureSignedIn()) return;
-    await apiRequest('/api/team', {
-      method: 'POST',
-      body: {
-        ...payload,
-        businessId: activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '',
-      },
+  }): Promise<string | null> => {
+    if (!ensureSignedIn()) return null;
+    const body = { ...payload, businessId: activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '' };
+    return requestInviteLink('/api/team', body);
+  };
+
+  const requestInviteLink = async (path: string, body?: unknown): Promise<string | null> => {
+    let url: string | null = null;
+    await attempt(async () => {
+      url = (await apiRequest<{ inviteUrl: string }>(path, { method: 'POST', body })).inviteUrl;
+      await refreshWorkspace();
     });
-    await refreshWorkspace();
-    pushToast(lang === 'ar' ? 'تم إرسال دعوة العضو الجديد' : 'Team member invited');
+    return url;
+  };
+
+  const handleRenewInvite = async (id: string): Promise<string | null> => {
+    if (!ensureSignedIn() || id.startsWith('preview-')) return null;
+    return requestInviteLink(`/api/team/${id}/invite`);
+  };
+
+  const handleSyncMetrics = async () => {
+    await attempt(async () => {
+      const res = await apiRequest<{ updated: number; failed: number; viewsMissing: boolean }>('/api/analytics/sync', { method: 'POST' });
+      await refreshWorkspace();
+      const ar = lang === 'ar';
+      const parts = [
+        res.updated
+          ? ar ? `اتحدثت أرقام ${res.updated} منشور` : `Updated ${res.updated} post(s)`
+          : ar ? 'مفيش منشورات على فيسبوك أو إنستجرام اتنشرت من هنا في آخر 30 يوم' : 'No Facebook or Instagram posts were published from here in the last 30 days',
+      ];
+      if (res.failed) parts.push(ar ? `${res.failed} تعذر تحديثها` : `${res.failed} could not be read`);
+      if (res.viewsMissing) parts.push(ar ? 'مرات الظهور محتاجة صلاحية إضافية من Meta' : 'Views need an extra permission from Meta');
+      pushToast(parts.join('. '));
+    });
   };
 
   const handleDeleteMember = async (id: string) => {
     if (!ensureSignedIn() || id.startsWith('preview-')) return;
-    await apiRequest(`/api/team/${id}`, { method: 'DELETE' });
+    const member = allTeam.find((m) => m.id === id);
+    if (
+      !confirmDelete(
+        `تشيل "${member?.name || ''}" من الفريق؟ مش هيقدر يدخل مساحة العمل دي تاني إلا بدعوة جديدة.`,
+        `Remove "${member?.name || ''}" from the team? They will need a new invitation to get back in.`
+      )
+    ) {
+      return;
+    }
+    await attempt(() => apiRequest(`/api/team/${id}`, { method: 'DELETE' }));
     await refreshWorkspace();
   };
 
@@ -927,10 +1123,10 @@ export const App: React.FC = () => {
   const pendingApprovalCount = posts.filter((p) => p.status === 'pending_approval').length;
   const isAdmin = Boolean(user?.role === 'admin');
   const isWorkspaceEmpty = Boolean(
-    user && liveBusinesses.length === 0 && liveAccounts.length === 0 && livePosts.length === 0
+    user && may('owner') && liveBusinesses.length === 0 && liveAccounts.length === 0 && livePosts.length === 0
   );
 
-  const navItems: { id: NavSection; label: string; icon: React.ReactNode; badge?: number }[] = [
+  const allNavItems: { id: NavSection; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard size={18} /> },
     { id: 'businesses', label: t.nav.businesses, icon: <Building2 size={18} />, badge: allBusinesses.length || undefined },
     { id: 'composer', label: t.nav.composer, icon: <PenSquare size={18} /> },
@@ -950,6 +1146,37 @@ export const App: React.FC = () => {
         ]
       : []),
   ];
+
+  const hiddenSections: NavSection[] = [
+    ...(may('content') ? [] : (['composer'] as const)),
+    ...(may('channels') ? [] : (['channels'] as const)),
+    ...(may('publish') ? [] : (['team'] as const)),
+  ];
+  const navItems = allNavItems.filter((item) => !hiddenSections.includes(item.id));
+
+  const renderWorkspaceSwitcher = () => {
+    if (!user || !memberships.length) return null;
+    return (
+      <select
+        id="workspace-switcher-select"
+        className="select"
+        style={{ width: 'auto', margin: '12px 12px 0', flexShrink: 0 }}
+        value={workspace?.id || ''}
+        aria-label={lang === 'ar' ? 'مساحة العمل' : 'Workspace'}
+        onChange={(e) => {
+          setMobileDrawerOpen(false);
+          switchWorkspace(e.target.value);
+        }}
+      >
+        <option value="">{lang === 'ar' ? 'مساحتي' : 'My workspace'}</option>
+        {memberships.map((m) => (
+          <option key={m.id} value={m.id}>
+            {[m.ownerName, m.businessName].filter(Boolean).join(' / ')} ({t.team.roles[m.role]})
+          </option>
+        ))}
+      </select>
+    );
+  };
 
   const navigate = (next: NavSection) => {
     triggerHaptic(true);
@@ -998,6 +1225,7 @@ export const App: React.FC = () => {
         </div>
       </div>
 
+      {renderWorkspaceSwitcher()}
       <nav className="sidebar-nav" aria-label="Main navigation">
         {navItems.map((item) => (
           <button
@@ -1275,6 +1503,28 @@ export const App: React.FC = () => {
     );
   };
 
+  if (maintenance) {
+    return (
+      <main style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 20 }}>
+        <div className="card card-pad" style={{ maxWidth: 440, textAlign: 'center', display: 'grid', gap: 14, justifyItems: 'center' }}>
+          <Wrench size={34} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+          <h1 style={{ margin: 0, fontSize: 21 }}>{lang === 'ar' ? 'التطبيق في صيانة' : 'Under maintenance'}</h1>
+          <p style={{ margin: 0, fontSize: 14.5, lineHeight: 1.7, color: 'var(--text-secondary)' }}>
+            {lang === 'ar'
+              ? 'راجعين بعد شوية. شغلك محفوظ، والمنشورات المجدولة هتتنشر أول ما الصيانة تخلص.'
+              : 'Back soon. Your work is safe, and scheduled posts go out as soon as maintenance ends.'}
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button type="button" className="btn btn-primary" onClick={retryAfterMaintenance}>
+              <RefreshCw size={15} /> {lang === 'ar' ? 'جرّب تاني' : 'Try again'}
+            </button>
+            <button type="button" className="btn btn-subtle" onClick={handleSignOut}>{t.actions.signOut}</button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   // Unauthenticated Landing Page (Web) or Native Auth Screen (Android)
   if (authReady && !user && !previewMode) {
     if (runtime === 'android') {
@@ -1492,6 +1742,9 @@ export const App: React.FC = () => {
               logs={activityLogs}
               onNavigate={navigate}
               onApprovePost={handleApprovePost}
+              mayEdit={may('content')}
+              mayPublish={may('publish')}
+              mayManageChannels={may('channels')}
               onPublishPost={handlePublishExistingPost}
               publishingId={publishingId}
             />
@@ -1511,6 +1764,7 @@ export const App: React.FC = () => {
               }}
               onCreateBusiness={handleCreateBusiness}
               onDeleteBusiness={handleDeleteBusiness}
+              mayManage={may('owner')}
             />
           )}
 
@@ -1523,6 +1777,7 @@ export const App: React.FC = () => {
               initialMediaUrl={composerMediaUrl}
               initialScheduledDate={composerDate}
               editingPost={editingPost}
+              mayPublish={may('publish')}
               onClearEditing={() => {
                 setEditingPost(null);
                 setComposerMediaUrl(undefined);
@@ -1549,6 +1804,8 @@ export const App: React.FC = () => {
               }}
               onPublishPost={handlePublishExistingPost}
               onDeletePost={handleDeletePost}
+              mayEdit={may('content')}
+              mayPublish={may('publish')}
               publishingId={publishingId}
             />
           )}
@@ -1558,6 +1815,7 @@ export const App: React.FC = () => {
               t={t}
               lang={lang}
               items={inbox}
+              mayReply={may('content')}
               onReply={handleReplyInbox}
               onArchive={handleArchiveInbox}
               onSuggestReplies={handleSuggestReplies}
@@ -1566,7 +1824,7 @@ export const App: React.FC = () => {
           )}
 
           {section === 'analytics' && (
-            <AnalyticsView t={t} lang={lang} accounts={accounts} posts={posts} />
+            <AnalyticsView t={t} lang={lang} accounts={accounts} posts={posts} onSync={user ? handleSyncMetrics : undefined} />
           )}
 
           {section === 'media' && (
@@ -1580,6 +1838,7 @@ export const App: React.FC = () => {
               onAddAsset={handleAddMedia}
               onUploadFile={handleUploadMediaFile}
               onDeleteAsset={handleDeleteMedia}
+              mayEdit={may('content')}
             />
           )}
 
@@ -1596,6 +1855,7 @@ export const App: React.FC = () => {
               onToggleAutoPublish={handleToggleAutoPublish}
               onSaveWebhook={handleSaveWebhook}
               onDeleteChannel={handleDeleteChannel}
+              mayLink={may('owner')}
               onSaveServerUrl={(url) =>
                 pushToast(
                   url
@@ -1617,6 +1877,9 @@ export const App: React.FC = () => {
               members={teamMembers}
               posts={posts}
               onInviteMember={handleInviteMember}
+              onRenewInvite={handleRenewInvite}
+              mayManage={may('owner')}
+              mayPublish={may('publish')}
               onDeleteMember={handleDeleteMember}
               onApprovePost={handleApprovePost}
               onRejectPost={handleRejectPost}
@@ -1644,20 +1907,24 @@ export const App: React.FC = () => {
           <LayoutDashboard size={20} />
           <span>{t.nav.overview}</span>
         </button>
-        <button
-          className={`mobile-tab ${section === 'composer' ? 'active' : ''}`}
-          onClick={() => navigate('composer')}
-        >
-          <PenSquare size={20} />
-          <span>{t.nav.composer}</span>
-        </button>
-        <button
-          className={`mobile-tab ${section === 'channels' ? 'active' : ''}`}
-          onClick={() => navigate('channels')}
-        >
-          <Link2 size={20} />
-          <span>{t.nav.channels}</span>
-        </button>
+        {may('content') ? (
+          <button
+            className={`mobile-tab ${section === 'composer' ? 'active' : ''}`}
+            onClick={() => navigate('composer')}
+          >
+            <PenSquare size={20} />
+            <span>{t.nav.composer}</span>
+          </button>
+        ) : null}
+        {may('channels') ? (
+          <button
+            className={`mobile-tab ${section === 'channels' ? 'active' : ''}`}
+            onClick={() => navigate('channels')}
+          >
+            <Link2 size={20} />
+            <span>{t.nav.channels}</span>
+          </button>
+        ) : null}
         <button
           className={`mobile-tab ${section === 'inbox' ? 'active' : ''}`}
           onClick={() => navigate('inbox')}

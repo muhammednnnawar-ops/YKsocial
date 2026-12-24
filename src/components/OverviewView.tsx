@@ -30,6 +30,9 @@ interface OverviewViewProps {
   logs: ActivityLog[];
   onNavigate: (section: NavSection) => void;
   onApprovePost: (post: SocialPost) => void;
+  mayEdit: boolean;
+  mayPublish: boolean;
+  mayManageChannels: boolean;
   onPublishPost: (post: SocialPost) => void;
   publishingId: string | null;
 }
@@ -73,6 +76,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   logs,
   onNavigate,
   onApprovePost,
+  mayEdit,
+  mayPublish,
+  mayManageChannels,
   onPublishPost,
   publishingId,
 }) => {
@@ -125,14 +131,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <p className="page-subtitle">{t.overview.subtitle}</p>
         </div>
         <div className="page-header-actions">
-          <button
+          {mayEdit ? <button
             id="overview-new-post-btn"
             className="btn btn-primary"
             onClick={() => onNavigate('composer')}
           >
             <Plus size={16} />
             {t.actions.newPost}
-          </button>
+          </button> : null}
           <button
             id="overview-open-calendar-btn"
             className="btn btn-secondary"
@@ -235,9 +241,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       <section className="card card-pad">
         <div className="card-header">
           <h2 className="card-title">{t.overview.connectedChannels}</h2>
-          <button className="btn btn-subtle btn-sm" onClick={() => onNavigate('channels')}>
+          {mayManageChannels ? <button className="btn btn-subtle btn-sm" onClick={() => onNavigate('channels')}>
             {t.actions.addChannel}
-          </button>
+          </button> : null}
         </div>
         <div className="grid-3">
           {accounts.map((acc) => {
@@ -348,14 +354,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       </span>
                     </div>
                   </div>
-                  <button
+                  {mayPublish ? <button
                     className="btn btn-secondary btn-sm"
                     disabled={publishingId === post.id}
                     onClick={() => onPublishPost(post)}
                   >
                     <Send size={13} />
                     {t.actions.publishNow}
-                  </button>
+                  </button> : null}
                 </div>
               ))}
             </div>
@@ -365,9 +371,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <section className="card card-pad">
           <div className="card-header">
             <h2 className="card-title">{t.overview.pendingApprovals}</h2>
-            <button className="btn btn-subtle btn-sm" onClick={() => onNavigate('team')}>
+            {mayPublish ? <button className="btn btn-subtle btn-sm" onClick={() => onNavigate('team')}>
               {t.nav.team}
-            </button>
+            </button> : null}
           </div>
           {pendingPosts.length === 0 ? (
             <p style={{ color: 'var(--text-muted)', fontSize: 13.5, margin: '0 0 18px' }}>
@@ -390,13 +396,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
                     <strong style={{ fontSize: 14 }}>{post.title}</strong>
-                    <button
+                    {mayPublish ? <button
                       className="btn btn-emerald btn-sm"
                       onClick={() => onApprovePost(post)}
                     >
                       <CheckCircle2 size={14} />
                       {t.actions.approve}
-                    </button>
+                    </button> : null}
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {post.platforms.map((pl) => (

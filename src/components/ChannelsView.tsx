@@ -106,6 +106,8 @@ interface ChannelsViewProps {
   onToggleAutoPublish: (acc: SocialAccount) => Promise<void>;
   onSaveWebhook: (acc: SocialAccount, webhookUrl: string) => Promise<void>;
   onDeleteChannel: (id: string) => Promise<void>;
+  /** Linking an account with OAuth stores its token under the owner, so only the owner may do it. */
+  mayLink: boolean;
   onSaveServerUrl: (url: string) => void;
 }
 
@@ -121,6 +123,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   onToggleAutoPublish,
   onSaveWebhook,
   onDeleteChannel,
+  mayLink,
   onSaveServerUrl,
 }) => {
   const [showAdd, setShowAdd] = useState(false);
@@ -261,14 +264,14 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                 </div>
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button
+                  {mayLink ? <button
                     type="button"
                     className={`btn btn-sm ${ready ? 'btn-primary' : 'btn-secondary'}`}
                     style={{ flex: 1, minWidth: 110 }}
                     onClick={() => onStartOAuth(pl.id)}
                   >
                     <ExternalLink size={13} /> {isAr ? 'ربط OAuth' : 'OAuth Connect'}
-                  </button>
+                  </button> : null}
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
@@ -325,6 +328,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                           {copiedKey === `wh-${pl.id}` ? <Check size={13} /> : <Copy size={13} />}
                         </button>
                       </div>
+                      <p style={{ margin: '6px 0 0', fontSize: 12, lineHeight: 1.6, color: 'var(--text-muted)' }}>
+                        {isAr
+                          ? <>عشان الردود من صندوق الوارد توصل للعميل، ابعت مع كل رسالة <bdi className="mono">replyUrl</bdi> (رابط HTTPS بيستقبل الرد) و <bdi className="mono">messageId</bdi>.</>
+                          : <>To deliver inbox replies to the customer, send <span className="mono">replyUrl</span> (an HTTPS address that receives the reply) and <span className="mono">messageId</span> with every message.</>}
+                      </p>
                     </div>
 
                     <div>
@@ -454,7 +462,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                     className="btn btn-secondary btn-sm"
                     style={{ flex: 1 }}
                     onClick={() =>
-                      acc.status === 'reconnect_needed' && acc.oauthConnected ? onStartOAuth(acc.platform) : onToggleStatus(acc)
+                      acc.status === 'reconnect_needed' && acc.oauthConnected && mayLink ? onStartOAuth(acc.platform) : onToggleStatus(acc)
                     }
                   >
                     {acc.status === 'connected' ? <Pause size={13} /> : <Play size={13} />}
