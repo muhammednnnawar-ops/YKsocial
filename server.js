@@ -260,7 +260,7 @@ app.use((req, res, next) => {
 });
 
 // Helpers
-const VALID_PLATFORMS = ['facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'youtube'];
+const VALID_PLATFORMS = ['facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'youtube', 'snapchat'];
 const PLATFORM_LIMITS = {
   facebook: 63206,
   instagram: 2200,
@@ -268,6 +268,7 @@ const PLATFORM_LIMITS = {
   x: 280,
   linkedin: 3000,
   youtube: 5000,
+  snapchat: 250,
 };
 
 const OAUTH_PROVIDERS = {
@@ -312,6 +313,13 @@ const OAUTH_PROVIDERS = {
     authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
     tokenUrl: 'https://oauth2.googleapis.com/token',
     scope: 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly',
+  },
+  snapchat: {
+    envClientId: 'SNAPCHAT_CLIENT_ID',
+    envClientSecret: 'SNAPCHAT_CLIENT_SECRET',
+    authUrl: 'https://accounts.snapchat.com/login/oauth2/authorize',
+    tokenUrl: 'https://accounts.snapchat.com/login/oauth2/access_token',
+    scope: 'snapchat-marketing-api snapchat-profile-api',
   },
 };
 

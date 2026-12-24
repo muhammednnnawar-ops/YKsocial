@@ -164,13 +164,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="landing-hero-copy">
             <h1 className="landing-h1">
               {isAr
-                ? 'فكرة واحدة. ست منصات تتنفّس معها — حضور رقمي له اتجاه واضح.'
-                : 'One idea. Six channels breathing together — digital presence with clear direction.'}
+                ? 'فكرة واحدة. سبع منصات تتنفّس معها — حضور رقمي له اتجاه واضح.'
+                : 'One idea. Seven channels breathing together — digital presence with clear direction.'}
             </h1>
             <p className="landing-lead">
               {isAr
-                ? 'منصة Novel Social تجمع الاستراتيجية، المحتوى، الجدولة، والردود لكل بيزنس تديره في مكان واحد — عبر فيسبوك، إنستجرام، تيك توك، X، لينكدإن، ويوتيوب على الويب والأندرويد.'
-                : 'Novel Social brings strategy, content, scheduling, and unified inbox replies for every brand you run into one focused workspace — across Facebook, Instagram, TikTok, X, LinkedIn, and YouTube.'}
+                ? 'منصة Novel Social تجمع الاستراتيجية، المحتوى، الجدولة، والردود لكل بيزنس تديره في مكان واحد — عبر فيسبوك، إنستجرام، سناب شات، تيك توك، X، لينكدإن، ويوتيوب على الويب والأندرويد.'
+                : 'Novel Social brings strategy, content, scheduling, and unified inbox replies for every brand you run into one focused workspace — across Facebook, Instagram, Snapchat, TikTok, X, LinkedIn, and YouTube.'}
             </p>
 
             <div className="landing-hero-ctas">
@@ -196,7 +196,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             <div className="landing-trust-row">
               <span>
-                <CheckCircle2 size={15} /> {isAr ? '6 منصات رئيسية' : '6 Major Networks'}
+                <CheckCircle2 size={15} /> {isAr ? '7 منصات رئيسية' : '7 Major Networks'}
               </span>
               <span>
                 <CheckCircle2 size={15} /> {isAr ? 'إدارة عدة أنشطة تجارية' : 'Multi-Business Workspaces'}
@@ -213,7 +213,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className="landing-biz-dot" />
                 <strong style={{ fontSize: 13.5 }}>
-                  {isAr ? 'Novel Studio — 6 قنوات في خطة واحدة' : 'Novel Studio — 6 Channels in One Plan'}
+                  {isAr ? 'Novel Studio — 7 قنوات في خطة واحدة' : 'Novel Studio — 7 Channels in One Plan'}
                 </strong>
               </div>
               <span className="status-pill status-connected">
@@ -224,7 +224,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="landing-preview-kpis">
               <div className="landing-mini-kpi">
                 <span className="landing-mini-label">{isAr ? 'المنصات المدعومة' : 'Networks'}</span>
-                <strong className="tabular">6</strong>
+                <strong className="tabular">7</strong>
               </div>
               <div className="landing-mini-kpi">
                 <span className="landing-mini-label">{isAr ? 'نشر وجدولة' : 'Scheduling'}</span>
@@ -265,7 +265,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <section id="platforms" className="landing-section landing-section-alt">
         <div className="landing-container">
           <div className="landing-section-head">
-            <h2>{isAr ? 'اربط كل قنوات السوشيال ميديا الخاصة بك' : 'Connect all 6 social networks'}</h2>
+            <h2>{isAr ? 'اربط كل قنوات السوشيال ميديا الخاصة بك' : 'Connect all 7 social networks'}</h2>
             <p>
               {isAr
                 ? 'دعم كامل للربط الرسمي عبر OAuth 2.0 بالإضافة إلى Webhooks المباشرة للنشر التلقائي.'

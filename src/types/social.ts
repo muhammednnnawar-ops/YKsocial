@@ -1,4 +1,4 @@
-export type PlatformId = 'facebook' | 'instagram' | 'tiktok' | 'x' | 'linkedin' | 'youtube';
+export type PlatformId = 'facebook' | 'instagram' | 'tiktok' | 'x' | 'linkedin' | 'youtube' | 'snapchat';
 
 export type Language = 'ar' | 'en';
 export type ThemeMode = 'light' | 'dark';
@@ -223,6 +223,17 @@ export const PLATFORMS: Record<PlatformId, PlatformMeta> = {
     softBg: 'rgba(220, 38, 38, 0.12)',
     bestTimeAr: '6:00 م – 9:00 م',
     bestTimeEn: '6:00 PM – 9:00 PM',
+  },
+  snapchat: {
+    id: 'snapchat',
+    nameEn: 'Snapchat',
+    nameAr: 'سناب شات',
+    shortLabel: 'SC',
+    charLimit: 250,
+    color: '#CA8A04',
+    softBg: 'rgba(234, 179, 8, 0.16)',
+    bestTimeAr: '8:00 م – 11:00 م',
+    bestTimeEn: '8:00 PM – 11:00 PM',
   },
 };
 

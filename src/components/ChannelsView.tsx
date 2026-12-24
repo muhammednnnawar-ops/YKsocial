@@ -69,6 +69,11 @@ const DEVELOPER_PORTALS: Record<PlatformId, { labelAr: string; labelEn: string; 
     labelEn: 'Google Cloud YouTube API',
     url: 'https://console.cloud.google.com/apis/library/youtube.googleapis.com',
   },
+  snapchat: {
+    labelAr: 'بوابة مطوري Snapchat (Snap Kit / Business)',
+    labelEn: 'Snapchat for Developers',
+    url: 'https://developers.snap.com/',
+  },
 };
 
 const DEFAULT_ENV_VARS: Record<PlatformId, string[]> = {
@@ -78,6 +83,7 @@ const DEFAULT_ENV_VARS: Record<PlatformId, string[]> = {
   x: ['X_CLIENT_ID', 'X_CLIENT_SECRET'],
   linkedin: ['LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET'],
   youtube: ['YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET'],
+  snapchat: ['SNAPCHAT_CLIENT_ID', 'SNAPCHAT_CLIENT_SECRET'],
 };
 
 interface ChannelsViewProps {
@@ -179,8 +185,8 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           <h1 className="page-title">{t.channels.title}</h1>
           <p className="page-subtitle">
             {isAr
-              ? `تم ربط ${connectedPlatformsCount} من أصل 6 منصات سوشيال ميديا لهذا البيزنس.`
-              : `${connectedPlatformsCount} of 6 social platforms connected for this business.`}
+              ? `تم ربط ${connectedPlatformsCount} من أصل ${PLATFORM_LIST.length} منصات سوشيال ميديا لهذا البيزنس.`
+              : `${connectedPlatformsCount} of ${PLATFORM_LIST.length} social platforms connected for this business.`}
           </p>
         </div>
         <div className="page-header-actions">
@@ -205,19 +211,19 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         </div>
       </div>
 
-      {/* 6-Platform Unified Connection Hub */}
+      {/* Unified Platform Connection Hub */}
       <section className="card card-pad">
         <div className="card-header" style={{ marginBottom: 14 }}>
           <div>
             <h2 className="card-title">{t.channels.oauthSectionTitle}</h2>
             <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
               {isAr
-                ? 'اربط أي منصة من الـ 6 عبر OAuth 2.0 الرسمي أو عبر رابط Webhook مباشر (Make / Zapier / n8n).'
-                : 'Connect any of the 6 platforms via official OAuth 2.0 or a direct HTTPS Webhook (Make / Zapier / n8n).'}
+                ? `اربط أي منصة من الـ ${PLATFORM_LIST.length} عبر OAuth 2.0 الرسمي أو عبر رابط Webhook مباشر (Make / Zapier / n8n).`
+                : `Connect any of the ${PLATFORM_LIST.length} platforms via official OAuth 2.0 or a direct HTTPS Webhook (Make / Zapier / n8n).`}
             </p>
           </div>
           <span className="status-pill status-connected tabular">
-            {connectedPlatformsCount} / 6
+            {connectedPlatformsCount} / {PLATFORM_LIST.length}
           </span>
         </div>
 

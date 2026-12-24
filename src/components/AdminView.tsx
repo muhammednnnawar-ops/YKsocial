@@ -227,7 +227,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
             <div className="admin-status-row">
               <span>{isAr ? 'منصات OAuth المفعّلة' : 'Configured OAuth Platforms'}</span>
-              <span className="status-pill status-connected tabular">{configuredOAuthCount} / 6</span>
+              <span className="status-pill status-connected tabular">
+                {configuredOAuthCount} / {integrations.length || 7}
+              </span>
             </div>
           </div>
         </section>
