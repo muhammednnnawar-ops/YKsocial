@@ -24,6 +24,8 @@ export interface UserProfile {
   plan: 'free' | 'pro' | 'agency';
   createdAt: string;
   lastSeenAt: string;
+  /** Signed up but has not confirmed the email yet. */
+  emailPending?: boolean;
 }
 
 export interface AppSettings {

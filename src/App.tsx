@@ -123,7 +123,7 @@ export const App: React.FC = () => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<AuthMode | null>(null);
-  const [resetToken, setResetToken] = useState('');
+  const [linkToken, setLinkToken] = useState('');
   const [previewMode, setPreviewMode] = useState(false);
   const [globalAnnouncement, setGlobalAnnouncement] = useState('');
 
@@ -321,26 +321,29 @@ export const App: React.FC = () => {
     };
   }, [lang, pushToast, refreshWorkspace]);
 
-  // The link from the reset email. hashchange covers opening it in a tab that already shows the app
+  // The links from the password and confirmation emails. hashchange covers opening it in a tab that already shows the app
   useEffect(() => {
-    const readResetLink = () => {
-      const token = /^#reset=([\w-]+)$/.exec(window.location.hash)?.[1];
+    const readEmailLink = () => {
+      const [, kind, token] = /^#(reset|verify)=([\w-]+)$/.exec(window.location.hash) || [];
       if (!token) return;
       window.history.replaceState({}, '', window.location.pathname + window.location.search);
-      setResetToken(token);
-      setAuthModalMode('reset');
+      setLinkToken(token);
+      setAuthModalMode(kind as AuthMode);
     };
-    readResetLink();
-    window.addEventListener('hashchange', readResetLink);
-    return () => window.removeEventListener('hashchange', readResetLink);
+    readEmailLink();
+    window.addEventListener('hashchange', readEmailLink);
+    return () => window.removeEventListener('hashchange', readEmailLink);
   }, []);
 
-  // Keep the invitation from the link until the invited person is signed in
+  // Keep the invitation until the invited person is signed in. localStorage, because the link that confirms
+  // a new account opens in another tab
+  const openedInvite = useRef(false);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('invite');
     if (!token) return;
-    sessionStorage.setItem(INVITE_KEY, token);
+    localStorage.setItem(INVITE_KEY, token);
+    openedInvite.current = true;
     params.delete('invite');
     const query = params.toString();
     window.history.replaceState({}, '', `${window.location.pathname}${query ? `?${query}` : ''}`);
@@ -348,13 +351,13 @@ export const App: React.FC = () => {
 
   const userId = user?.uid;
   useEffect(() => {
-    const token = sessionStorage.getItem(INVITE_KEY);
+    const token = localStorage.getItem(INVITE_KEY);
     if (!token || !authReady) return;
     if (!userId) {
-      setAuthModalMode('signup');
+      if (openedInvite.current) setAuthModalMode('signup');
       return;
     }
-    sessionStorage.removeItem(INVITE_KEY);
+    localStorage.removeItem(INVITE_KEY);
     apiRequest<{ workspaceId: string }>('/api/team/accept', { method: 'POST', body: { token } })
       .then((res) => {
         setWorkspaceId(res.workspaceId);
@@ -624,7 +627,7 @@ export const App: React.FC = () => {
   const handlePasswordReset = () => {
     // Every earlier session has ended, this one included
     handleSignOut();
-    setResetToken('');
+    setLinkToken('');
     setAuthModalMode('signin');
     pushToast(lang === 'ar' ? 'كلمة المرور اتغيرت. ادخل بيها دلوقتي' : 'Password changed. Sign in with it now');
   };
@@ -1644,7 +1647,7 @@ export const App: React.FC = () => {
             theme={theme}
             key={authModalMode}
             initialMode={authModalMode}
-            resetToken={resetToken}
+            linkToken={linkToken}
             onPasswordReset={handlePasswordReset}
             onClose={() => setAuthModalMode(null)}
             onSuccess={handleAuthSuccess}
@@ -2030,7 +2033,7 @@ export const App: React.FC = () => {
           theme={theme}
           key={authModalMode}
           initialMode={authModalMode}
-          resetToken={resetToken}
+          linkToken={linkToken}
           onPasswordReset={handlePasswordReset}
           onClose={() => setAuthModalMode(null)}
           onSuccess={handleAuthSuccess}

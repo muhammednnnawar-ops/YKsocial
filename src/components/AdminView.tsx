@@ -279,7 +279,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </span>
             </div>
             <div className="admin-status-row">
-              <span>{isAr ? 'إيميل نسيت كلمة المرور' : 'Forgot-password email'}</span>
+              <span>{isAr ? 'إيميلات التأكيد وكلمة المرور' : 'Confirmation and password emails'}</span>
               <span className={`status-pill ${health?.emailEnabled ? 'status-connected' : 'status-paused'}`}>
                 {health?.emailEnabled ? (isAr ? 'متفعّل' : 'Enabled') : isAr ? 'مش متفعّل: ابعت الرابط بنفسك' : 'Off: send links yourself'}
               </span>
@@ -393,6 +393,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <span className={`status-pill ${u.status === 'suspended' ? 'status-failed' : 'status-active'}`}>
                     {u.status === 'suspended' ? (isAr ? 'موقوف' : 'Suspended') : (isAr ? 'نشط' : 'Active')}
                   </span>
+                  {u.emailPending ? <span className="status-pill status-paused">{isAr ? 'لسه ما أكدش بريده' : 'Email not confirmed'}</span> : null}
                 </div>
                 <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
                   {u.email}

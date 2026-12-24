@@ -1,8 +1,8 @@
 {
-  "version": "2.5.0",
-  "versionCode": 6,
+  "version": "2.6.0",
+  "versionCode": 7,
   "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
-  "releaseNotesAr": "تغيير كلمة المرور لو نسيتها، حفظ اللغة والوضع الداكن، رسايل خطأ واضحة، ومحتوى بالعربي والإنجليزي مع بعض.",
-  "releaseNotesEn": "Reset a forgotten password, saved language and dark mode, clear error messages, and real bilingual content.",
+  "releaseNotesAr": "تأكيد البريد للحسابات الجديدة، وتشفير رسايل العملاء والردود، وحماية أقوى لتسجيل الدخول.",
+  "releaseNotesEn": "Email confirmation for new accounts, encrypted customer messages, and safer sign-in.",
   "forceUpdate": false
 }
