@@ -48,7 +48,7 @@ before(async () => {
   smtp = await startFakeMail();
   await startServer(FULL, { SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.address().port), SMTP_FROM: 'app@example.test', GEMINI_API_KEY: 'k' });
   await startServer(BARE, {});
-  db = await mysql.createConnection({ host: TEST_DB_HOST, port: TEST_DB_PORT, database: TEST_DB_NAME, user: TEST_DB_USER, password: TEST_DB_PASSWORD });
+  db = await mysql.createConnection({ host: TEST_DB_HOST, port: TEST_DB_PORT, database: TEST_DB_NAME, user: TEST_DB_USER, password: TEST_DB_PASSWORD, allowPublicKeyRetrieval: true });
   await signUp(); // the first account of an empty database becomes admin
 });
 after(async () => {

@@ -134,7 +134,7 @@ The full list is in [`.env.example`](.env.example).
 
 <br>
 
-It is not you. With its default sign-in method, MySQL 8.4 can reject the connection. Create the database user with `mysql_native_password` (it has to be enabled on the server) and the dolphin calms down.
+On the same computer it just works. If the dolphin lives on another server, it only talks over an encrypted line: set `DB_SSL=on` in `.env`.
 
 </details>
 
@@ -149,6 +149,8 @@ The tests start the real server against fake platforms, so no actual followers a
 TEST_DB_PORT=3308 TEST_DB_NAME=probe TEST_DB_USER=probe TEST_DB_PASSWORD=probe npm test
 npm run typecheck
 ```
+
+`npm run test:ui` takes the same settings and clicks through the real screens in Chrome or Edge.
 
 </details>
 

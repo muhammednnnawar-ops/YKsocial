@@ -41,7 +41,7 @@ before(async () => {
     if (i > 60) throw new Error(`Server did not start: ${stderr}`);
     await new Promise((r) => setTimeout(r, 250));
   }
-  db = await mysql.createConnection({ host: TEST_DB_HOST, port: TEST_DB_PORT, database: TEST_DB_NAME, user: TEST_DB_USER, password: TEST_DB_PASSWORD });
+  db = await mysql.createConnection({ host: TEST_DB_HOST, port: TEST_DB_PORT, database: TEST_DB_NAME, user: TEST_DB_USER, password: TEST_DB_PASSWORD, allowPublicKeyRetrieval: true });
   admin = await signUp();
   await db.query("UPDATE users SET role = 'admin' WHERE id = ?", [admin.uid]);
   // The session remembers the role it was created with
@@ -352,4 +352,32 @@ test('maintenance mode stops everyone except admins (31)', async () => {
   await admin.post('/api/cron/publish-due');
   const [[row]] = await db.query('SELECT status FROM posts WHERE id = ?', [due]);
   assert.notEqual(row.status, 'scheduled', 'due posts continue afterwards');
+});
+
+test('the server connects with the default sign-in method of MySQL 8.4', async (t) => {
+  const user = `t${crypto.randomBytes(5).toString('hex')}`;
+  try {
+    await db.query(`CREATE USER '${user}'@'%' IDENTIFIED WITH caching_sha2_password BY 'first-login'`);
+  } catch (err) {
+    return t.skip(`this database cannot create such a user: ${err.code}`);
+  }
+  let child;
+  try {
+    await db.query(`GRANT ALL ON \`${TEST_DB_NAME}\`.* TO '${user}'@'%'`);
+    child = spawn(process.execPath, ['server.js'], {
+      env: {
+        ...process.env, ENV_FILE: 'none.env', PORT: '8209', DB_HOST: TEST_DB_HOST, DB_PORT: TEST_DB_PORT, DB_NAME: TEST_DB_NAME,
+        DB_USER: user, DB_PASSWORD: 'first-login', JWT_SECRET: 'a', TOKEN_ENCRYPTION_KEY: 'b', ENABLE_BACKGROUND_SCHEDULER: 'false',
+      },
+    });
+    let health;
+    for (let i = 0; i < 40 && health?.database !== 'mysql'; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      health = await fetch('http://localhost:8209/api/health').then((r) => r.json()).catch(() => null);
+    }
+    assert.equal(health?.database, 'mysql');
+  } finally {
+    child?.kill();
+    await db.query(`DROP USER '${user}'@'%'`);
+  }
 });

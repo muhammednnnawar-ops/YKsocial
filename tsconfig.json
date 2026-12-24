@@ -16,5 +16,5 @@
     "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "capacitor.config.ts", "firebase-applet-config.json"]
+  "include": ["src", "capacitor.config.ts"]
 }

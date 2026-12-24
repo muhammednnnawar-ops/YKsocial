@@ -35,7 +35,7 @@ jobs:
         run: npm run build
 
       - name: Sync Capacitor Android project
-        run: npx cap sync android
+        run: npm run cap -- sync android
 
       - name: Build Signed Release Android APK
         working-directory: android

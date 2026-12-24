@@ -46,8 +46,9 @@ const UPLOADS_DIR = path.join(__dirname, 'uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 // MySQL Connection Pool (HostArmada cPanel MySQL)
+const DB_HOST = process.env.DB_HOST || '127.0.0.1';
 const pool = mysql.createPool({
-  host: process.env.DB_HOST || '127.0.0.1',
+  host: DB_HOST,
   port: Number(process.env.DB_PORT || 3306),
   database: process.env.DB_NAME || 'novelall_social',
   user: process.env.DB_USER || 'novelall_soc',
@@ -55,6 +56,10 @@ const pool = mysql.createPool({
   waitForConnections: true,
   connectionLimit: 10,
   charset: 'utf8mb4',
+  // MySQL 8.4 hides the password behind the server's public key, or needs an encrypted connection.
+  // The key can only be swapped by someone on the network between the two, so accept it on this computer only.
+  allowPublicKeyRetrieval: ['localhost', '127.0.0.1', '::1'].includes(DB_HOST),
+  ...(process.env.DB_SSL === 'on' ? { ssl: {} } : {}),
 });
 
 let dbReady = false;
