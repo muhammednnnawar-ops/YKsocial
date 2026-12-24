@@ -34,8 +34,10 @@ import { TeamView } from './components/TeamView';
 import { TRANSLATIONS } from './i18n/translations';
 import { apiRequest, fetchSession, logoutAccount, setAuthToken } from './lib/api';
 import {
+  closeInAppBrowser,
   getRuntimePlatform,
   registerAndroidBackHandler,
+  registerDeepLinkHandler,
   syncNativeStatusBar,
   triggerHaptic,
 } from './lib/capacitorBridge';
@@ -215,6 +217,46 @@ export const App: React.FC = () => {
     return () => {
       mounted = false;
     };
+  }, [lang, pushToast, refreshWorkspace]);
+
+  // Handle Android in-app Custom Tab deep-link return (novelsocial://auth?auth_token=...)
+  useEffect(() => {
+    return registerDeepLinkHandler((rawUrl) => {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'novelsocial:') return;
+        closeInAppBrowser();
+        const authToken = parsed.searchParams.get('auth_token');
+        const authProvider = parsed.searchParams.get('auth_provider');
+        const authError = parsed.searchParams.get('auth_error');
+        if (authToken) {
+          setAuthToken(authToken);
+          setAuthModalMode(null);
+          fetchSession()
+            .then(({ user: sessionUser, appSettings }) => {
+              if (sessionUser) {
+                setUser(sessionUser);
+                if (appSettings?.announcement) setGlobalAnnouncement(appSettings.announcement);
+                refreshWorkspace();
+                pushToast(
+                  lang === 'ar'
+                    ? `تم تسجيل الدخول عبر ${authProvider || 'OAuth'} بنجاح!`
+                    : `Signed in with ${authProvider || 'OAuth'}!`
+                );
+              }
+            })
+            .catch(() => {});
+        } else if (authError) {
+          pushToast(
+            lang === 'ar'
+              ? `تعذر تسجيل الدخول عبر ${authError}.`
+              : `Sign-in with ${authError} failed.`
+          );
+        }
+      } catch {
+        // ignore malformed deep links
+      }
+    });
   }, [lang, pushToast, refreshWorkspace]);
 
   // Handle OAuth 2.0 callback return query params

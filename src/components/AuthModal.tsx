@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Globe, Lock, Mail, Moon, Sun, User as UserIcon, X } from 'lucide-react';
 import { loginAccount, mapAuthError, registerAccount } from '../lib/api';
-import { getApiBaseUrl } from '../lib/capacitorBridge';
+import { getApiBaseUrl, isNativeAndroid, openInAppAuth } from '../lib/capacitorBridge';
 import type { Language, ThemeMode, UserProfile } from '../types/social';
 
 export type AuthMode = 'signin' | 'signup';
@@ -279,7 +279,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             setError('');
             setSubmitting(true);
             try {
-              const res = await fetch(`${getApiBaseUrl()}/api/auth/oauth/google/start`);
+              const qs = isNativeAndroid() ? '?client=android' : '';
+              const res = await fetch(`${getApiBaseUrl()}/api/auth/oauth/google/start${qs}`);
               const data = await res.json().catch(() => ({}));
               if (!res.ok || !data.authorizationUrl) {
                 setError(
@@ -289,7 +290,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 );
                 return;
               }
-              window.location.href = data.authorizationUrl;
+              await openInAppAuth(data.authorizationUrl);
             } catch {
               setError(isAr ? 'تعذر الاتصال بخدمة Google.' : 'Could not start Google login.');
             } finally {
@@ -315,7 +316,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             setError('');
             setSubmitting(true);
             try {
-              const res = await fetch(`${getApiBaseUrl()}/api/auth/oauth/facebook/start`);
+              const qs = isNativeAndroid() ? '?client=android' : '';
+              const res = await fetch(`${getApiBaseUrl()}/api/auth/oauth/facebook/start${qs}`);
               const data = await res.json().catch(() => ({}));
               if (!res.ok || !data.authorizationUrl) {
                 setError(
@@ -325,7 +327,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 );
                 return;
               }
-              window.location.href = data.authorizationUrl;
+              await openInAppAuth(data.authorizationUrl);
             } catch {
               setError(isAr ? 'تعذر الاتصال بخدمة Facebook.' : 'Could not start Facebook login.');
             } finally {

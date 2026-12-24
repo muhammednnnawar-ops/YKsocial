@@ -632,8 +632,9 @@ app.get('/api/auth/oauth/google/start', (req, res) => {
   if (!clientId || !process.env.GOOGLE_CLIENT_SECRET) {
     return res.status(501).json({ error: 'Google Login is not configured yet (add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env).' });
   }
+  const client = req.query.client === 'android' ? 'android' : 'web';
   const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/google/callback`;
-  const state = encodeURIComponent(encryptJson({ provider: 'google', ts: Date.now() }));
+  const state = encodeURIComponent(encryptJson({ provider: 'google', client, ts: Date.now() }));
   const url = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
@@ -646,9 +647,19 @@ app.get('/api/auth/oauth/google/start', (req, res) => {
 });
 
 app.get('/api/auth/oauth/google/callback', async (req, res) => {
+  let isAndroid = false;
+  try {
+    if (req.query.state) {
+      const parsedState = decryptJson(decodeURIComponent(String(req.query.state)));
+      isAndroid = parsedState?.client === 'android';
+    }
+  } catch {
+    // ignore invalid state
+  }
+  const failUrl = isAndroid ? 'novelsocial://auth?auth_error=google' : '/?auth_error=google';
   try {
     const code = String(req.query.code || '');
-    if (!code) return res.redirect('/?auth_error=google');
+    if (!code) return res.redirect(failUrl);
     const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/google/callback`;
     const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
@@ -662,16 +673,19 @@ app.get('/api/auth/oauth/google/callback', async (req, res) => {
       }).toString(),
     });
     const tokenData = await tokenResp.json().catch(() => ({}));
-    if (!tokenResp.ok || !tokenData.access_token) return res.redirect('/?auth_error=google');
+    if (!tokenResp.ok || !tokenData.access_token) return res.redirect(failUrl);
     const profileResp = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
     const profile = await profileResp.json().catch(() => ({}));
     const { token } = await findOrCreateOAuthUser({ email: profile.email, displayName: profile.name });
-    res.redirect(`/?auth_token=${encodeURIComponent(token)}&auth_provider=google`);
+    const target = isAndroid
+      ? `novelsocial://auth?auth_token=${encodeURIComponent(token)}&auth_provider=google`
+      : `/?auth_token=${encodeURIComponent(token)}&auth_provider=google`;
+    res.redirect(target);
   } catch (err) {
     console.error('Google OAuth login error:', err);
-    res.redirect('/?auth_error=google');
+    res.redirect(failUrl);
   }
 });
 
@@ -681,8 +695,9 @@ app.get('/api/auth/oauth/facebook/start', (req, res) => {
   if (!clientId || !process.env.META_APP_SECRET) {
     return res.status(501).json({ error: 'Facebook Login is not configured yet (add META_APP_ID and META_APP_SECRET in .env).' });
   }
+  const client = req.query.client === 'android' ? 'android' : 'web';
   const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/facebook/callback`;
-  const state = encodeURIComponent(encryptJson({ provider: 'facebook', ts: Date.now() }));
+  const state = encodeURIComponent(encryptJson({ provider: 'facebook', client, ts: Date.now() }));
   const url = `https://www.facebook.com/v21.0/dialog/oauth?${new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
@@ -694,9 +709,19 @@ app.get('/api/auth/oauth/facebook/start', (req, res) => {
 });
 
 app.get('/api/auth/oauth/facebook/callback', async (req, res) => {
+  let isAndroid = false;
+  try {
+    if (req.query.state) {
+      const parsedState = decryptJson(decodeURIComponent(String(req.query.state)));
+      isAndroid = parsedState?.client === 'android';
+    }
+  } catch {
+    // ignore invalid state
+  }
+  const failUrl = isAndroid ? 'novelsocial://auth?auth_error=facebook' : '/?auth_error=facebook';
   try {
     const code = String(req.query.code || '');
-    if (!code) return res.redirect('/?auth_error=facebook');
+    if (!code) return res.redirect(failUrl);
     const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/facebook/callback`;
     const tokenUrl = `https://graph.facebook.com/v21.0/oauth/access_token?${new URLSearchParams({
       client_id: process.env.META_APP_ID || '',
@@ -706,17 +731,20 @@ app.get('/api/auth/oauth/facebook/callback', async (req, res) => {
     }).toString()}`;
     const tokenResp = await fetch(tokenUrl);
     const tokenData = await tokenResp.json().catch(() => ({}));
-    if (!tokenResp.ok || !tokenData.access_token) return res.redirect('/?auth_error=facebook');
+    if (!tokenResp.ok || !tokenData.access_token) return res.redirect(failUrl);
     const meResp = await fetch(
       `https://graph.facebook.com/v21.0/me?fields=id,name,email&access_token=${encodeURIComponent(tokenData.access_token)}`
     );
     const me = await meResp.json().catch(() => ({}));
     const email = me.email || (me.id ? `fb_${me.id}@novelallin.com` : '');
     const { token } = await findOrCreateOAuthUser({ email, displayName: me.name || 'Facebook User' });
-    res.redirect(`/?auth_token=${encodeURIComponent(token)}&auth_provider=facebook`);
+    const target = isAndroid
+      ? `novelsocial://auth?auth_token=${encodeURIComponent(token)}&auth_provider=facebook`
+      : `/?auth_token=${encodeURIComponent(token)}&auth_provider=facebook`;
+    res.redirect(target);
   } catch (err) {
     console.error('Facebook OAuth login error:', err);
-    res.redirect('/?auth_error=facebook');
+    res.redirect(failUrl);
   }
 });
 
