@@ -72,8 +72,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       icon: <Inbox size={20} />,
       title: isAr ? 'صندوق رسائل وتعليقات موحّد' : 'Unified Social Inbox',
       desc: isAr
-        ? 'تابع كل الرسائل والتعليقات من المنصات الـ 6 في شاشة واحدة مع اقتراح ردود فورية.'
-        : 'Respond to DMs and comments across all 6 networks from a single focused workspace.',
+        ? 'تابع كل الرسائل والتعليقات من المنصات الـ 7 في شاشة واحدة مع اقتراح ردود فورية.'
+        : 'Respond to DMs and comments across all 7 networks from a single focused workspace.',
     },
     {
       icon: <BarChart3 size={20} />,

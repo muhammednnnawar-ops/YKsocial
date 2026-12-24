@@ -1,16 +1,19 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Globe, Lock, Mail, Moon, Sun, User as UserIcon, X } from 'lucide-react';
-import { ApiError, loginAccount, mapAuthError, registerAccount, startSocialLogin } from '../lib/api';
+import { ApiError, apiRequest, loginAccount, mapAuthError, registerAccount, startSocialLogin } from '../lib/api';
 import { isNativeAndroid, openInAppAuth } from '../lib/capacitorBridge';
 import type { Language, ThemeMode, UserProfile } from '../types/social';
 
-export type AuthMode = 'signin' | 'signup';
+export type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset';
 
 interface AuthModalProps {
   lang: Language;
   theme: ThemeMode;
   initialMode?: AuthMode;
   standalone?: boolean;
+  /** From the link in the reset email. Needed for the 'reset' mode. */
+  resetToken?: string;
+  onPasswordReset?: () => void;
   onClose?: () => void;
   onToggleLang?: () => void;
   onToggleTheme?: () => void;
@@ -22,6 +25,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   theme,
   initialMode = 'signin',
   standalone = false,
+  resetToken = '',
+  onPasswordReset,
   onClose,
   onToggleLang,
   onToggleTheme,
@@ -35,44 +40,56 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   const isAr = lang === 'ar';
+  const choosesPassword = mode === 'signup' || mode === 'reset';
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
     setError('');
+    setNotice('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
 
     const cleanEmail = email.trim();
-    if (!cleanEmail) {
+    if (mode !== 'reset' && !cleanEmail) {
       setError(isAr ? 'اكتب البريد الإلكتروني.' : 'Please enter your email.');
       return;
     }
-    if (password.length < 6) {
+    if (mode !== 'forgot' && password.length < 6) {
       setError(
         isAr ? 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.' : 'Password must be at least 6 characters.'
       );
       return;
     }
 
-    if (mode === 'signup') {
-      if (!fullName.trim()) {
-        setError(isAr ? 'اكتب اسمك الكامل.' : 'Please enter your full name.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError(isAr ? 'كلمتا المرور غير متطابقتين.' : 'Passwords do not match.');
-        return;
-      }
+    if (mode === 'signup' && !fullName.trim()) {
+      setError(isAr ? 'اكتب اسمك الكامل.' : 'Please enter your full name.');
+      return;
+    }
+    if (choosesPassword && password !== confirmPassword) {
+      setError(isAr ? 'كلمتا المرور غير متطابقتين.' : 'Passwords do not match.');
+      return;
     }
 
     setSubmitting(true);
     try {
-      if (mode === 'signup') {
+      if (mode === 'forgot') {
+        await apiRequest('/api/auth/forgot', { method: 'POST', body: { email: cleanEmail } });
+        setNotice(
+          isAr
+            ? 'لو البريد ده عليه حساب، هيوصلك رابط لتغيير كلمة المرور خلال دقايق. بص في الرسايل المزعجة (Spam) كمان.'
+            : 'If this email has an account, a password link will arrive in a few minutes. Check your spam folder too.'
+        );
+      } else if (mode === 'reset') {
+        await apiRequest('/api/auth/reset', { method: 'POST', body: { token: resetToken, password } });
+        onPasswordReset?.();
+      } else if (mode === 'signup') {
         const user = await registerAccount(fullName.trim(), cleanEmail, password);
         onSuccess(
           user,
@@ -129,7 +146,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </div>
       </div>
 
-      <div className="auth-tabs" role="tablist">
+      {mode === 'forgot' || mode === 'reset' ? (
+        <div style={{ marginBottom: 14 }}>
+          <h2 style={{ margin: '0 0 4px', fontSize: 18 }}>
+            {mode === 'reset' ? (isAr ? 'اختار كلمة مرور جديدة' : 'Choose a new password') : isAr ? 'نسيت كلمة المرور؟' : 'Forgot your password?'}
+          </h2>
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+            {mode === 'reset'
+              ? isAr ? 'بعد الحفظ هتسجّل دخول بيها على كل أجهزتك.' : 'After saving, sign in with it on all your devices.'
+              : isAr ? 'اكتب بريدك وهنبعتلك رابط تختار بيه كلمة مرور جديدة.' : 'Enter your email and we will send you a link to choose a new one.'}
+          </p>
+        </div>
+      ) : null}
+
+      {mode === 'signin' || mode === 'signup' ? <div className="auth-tabs" role="tablist">
         <button
           id="auth-tab-signin"
           type="button"
@@ -150,11 +180,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         >
           {isAr ? 'إنشاء حساب جديد' : 'Create Account'}
         </button>
-      </div>
+      </div> : null}
 
       {error ? (
         <div role="alert" className="auth-alert auth-alert-error">
           {error}
+        </div>
+      ) : null}
+      {notice ? (
+        <div role="status" className="auth-alert auth-alert-success">
+          {notice}
         </div>
       ) : null}
 
@@ -178,7 +213,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </label>
         ) : null}
 
-        <label className="field">
+        {mode !== 'reset' ? <label className="field">
           <span className="field-label">{isAr ? 'البريد الإلكتروني' : 'Email Address'}</span>
           <div className="input-with-icon">
             <Mail size={16} className="input-icon" />
@@ -194,10 +229,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               placeholder="name@novelallin.com"
             />
           </div>
-        </label>
+        </label> : null}
 
-        <label className="field">
-          <span className="field-label">{isAr ? 'كلمة المرور' : 'Password'}</span>
+        {mode !== 'forgot' ? <label className="field">
+          <span className="field-label">
+            {mode === 'reset' ? (isAr ? 'كلمة المرور الجديدة' : 'New password') : isAr ? 'كلمة المرور' : 'Password'}
+          </span>
           <div className="input-with-icon">
             <Lock size={16} className="input-icon" />
             <input
@@ -206,7 +243,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               className="input"
               required
               minLength={6}
-              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+              autoComplete={choosesPassword ? 'new-password' : 'current-password'}
               dir="ltr"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -221,9 +258,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
           </div>
-        </label>
+        </label> : null}
 
-        {mode === 'signup' ? (
+        {mode === 'signin' ? (
+          <button
+            id="auth-forgot-btn"
+            type="button"
+            className="text-link-btn"
+            style={{ alignSelf: 'flex-start' }}
+            onClick={() => switchMode('forgot')}
+          >
+            {isAr ? 'نسيت كلمة المرور؟' : 'Forgot your password?'}
+          </button>
+        ) : null}
+
+        {choosesPassword ? (
           <label className="field">
             <span className="field-label">{isAr ? 'تأكيد كلمة المرور' : 'Confirm Password'}</span>
             <div className="input-with-icon">
@@ -255,7 +304,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ? isAr
               ? 'جاري التنفيذ...'
               : 'Please wait...'
-            : mode === 'signup'
+            : mode === 'forgot'
+              ? isAr ? 'ابعتلي الرابط' : 'Send me the link'
+              : mode === 'reset'
+              ? isAr ? 'حفظ كلمة المرور' : 'Save password'
+              : mode === 'signup'
               ? isAr
                 ? 'إنشاء الحساب والبدء'
                 : 'Create Account'
@@ -265,7 +318,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </button>
       </form>
 
-      <div className="auth-divider">
+      {mode === 'forgot' || mode === 'reset' ? (
+        <button
+          id="auth-back-btn"
+          type="button"
+          className="text-link-btn"
+          style={{ marginTop: 14 }}
+          onClick={() => switchMode(mode === 'reset' ? 'forgot' : 'signin')}
+        >
+          {mode === 'reset' ? (isAr ? 'اطلب رابط جديد' : 'Ask for a new link') : isAr ? 'رجوع لتسجيل الدخول' : 'Back to sign in'}
+        </button>
+      ) : null}
+
+      {mode === 'signin' || mode === 'signup' ? <><div className="auth-divider">
         <span>{isAr ? 'أو المتابعة بسرعة عبر' : 'or continue with'}</span>
       </div>
 
@@ -326,7 +391,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </svg>
           <span style={{ fontSize: 13.5 }}>Facebook</span>
         </button>
-      </div>
+      </div></> : null}
     </div>
   );
 

@@ -1,8 +1,8 @@
 {
-  "version": "2.4.0",
-  "versionCode": 5,
+  "version": "2.5.0",
+  "versionCode": 6,
   "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
-  "releaseNotesAr": "دعوات وصلاحيات حقيقية للفريق، مسودة ما بتضيعش، تأكيد قبل الحذف، وأرقام فيسبوك وإنستجرام في التحليلات.",
-  "releaseNotesEn": "Real team invitations and permissions, drafts that survive, confirmation before deleting, and Facebook and Instagram numbers in Analytics.",
+  "releaseNotesAr": "تغيير كلمة المرور لو نسيتها، حفظ اللغة والوضع الداكن، رسايل خطأ واضحة، ومحتوى بالعربي والإنجليزي مع بعض.",
+  "releaseNotesEn": "Reset a forgotten password, saved language and dark mode, clear error messages, and real bilingual content.",
   "forceUpdate": false
 }

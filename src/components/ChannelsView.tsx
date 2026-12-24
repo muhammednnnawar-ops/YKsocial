@@ -99,7 +99,7 @@ interface ChannelsViewProps {
     followersCount: number;
     autoPublish: boolean;
     webhookUrl: string;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   onStartOAuth: (platform: PlatformId) => Promise<void>;
   onRunScheduler: () => Promise<void>;
   onToggleStatus: (acc: SocialAccount) => Promise<void>;
@@ -130,7 +130,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   const [platform, setPlatform] = useState<PlatformId>('instagram');
   const [displayName, setDisplayName] = useState('');
   const [handle, setHandle] = useState('');
-  const [followers, setFollowers] = useState('12500');
+  const [followers, setFollowers] = useState('');
   const [autoPublish, setAutoPublish] = useState(true);
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookEdit, setWebhookEdit] = useState<{ id: string; url: string } | null>(null);
@@ -166,7 +166,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!displayName.trim() || !handle.trim()) return;
-    await onAddChannel({
+    const added = await onAddChannel({
       platform,
       displayName: displayName.trim().slice(0, 100),
       handle: handle.trim().slice(0, 80),
@@ -174,8 +174,10 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
       autoPublish,
       webhookUrl: webhookUrl.trim().slice(0, 300),
     });
+    if (!added) return;
     setDisplayName('');
     setHandle('');
+    setFollowers('');
     setWebhookUrl('');
     setShowAdd(false);
   };
@@ -592,6 +594,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                     type="number"
                     min={0}
                     value={followers}
+                    placeholder="0"
                     onChange={(e) => setFollowers(e.target.value)}
                   />
                 </label>

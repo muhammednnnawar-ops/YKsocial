@@ -99,14 +99,13 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const trendArea = `18,156 ${trendPoints} 482,156`;
 
   // Build real heatmap from actual posts' timestamps
-  const heatmapMatrix: number[][] = Array.from({ length: 6 }, () => Array(6).fill(0));
+  const heatmapMatrix: number[][] = Array.from({ length: 7 }, () => Array(HEATMAP_HOURS.length).fill(0));
   for (const post of posts) {
     const iso = post.publishedAt || post.scheduledAt || post.createdAt;
     if (!iso) continue;
     const dt = new Date(iso);
     if (Number.isNaN(dt.getTime())) continue;
-    const dayIdx = dt.getDay(); // 0=Sun..5=Fri
-    if (dayIdx > 5) continue;
+    const dayIdx = dt.getDay(); // 0=Sun..6=Sat
     const hr = dt.getHours();
     let bestCol = 0;
     let bestDiff = 24;
@@ -152,8 +151,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   };
 
   const dayLabels = lang === 'ar'
-    ? ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة']
-    : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+    ? ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت']
+    : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   return (
     <>

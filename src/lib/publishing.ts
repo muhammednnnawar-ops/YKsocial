@@ -82,6 +82,8 @@ export function summarizePublish(res: PublishResponse, lang: Language): string {
 }
 
 const ERROR_TEXT: Record<string, string> = {
+  'auth/too-many-requests': 'محاولات كتير. استنى شوية وجرّب تاني',
+  'admin/no-reset': 'رابط كلمة المرور مش متاح لحسابات الأدمن',
   'workspace/forbidden': 'صلاحيتك في الفريق مش بتسمح بكده',
   'workspace/needs-approver': 'صلاحيتك بتسمح تجهز المنشور وتبعته للموافقة بس',
   'workspace/platform': 'المنصة دي مش من المنصات المخصصة ليك',
@@ -97,7 +99,46 @@ const ERROR_TEXT: Record<string, string> = {
   'post/locked': 'المنشور اتنشر أو بيتنشر دلوقتي، مينفعش يتعدل',
 };
 
+/** Arabic for server messages that carry no code. */
+const MESSAGE_TEXT: Record<string, string> = {
+  'Invalid or expired session token': 'انتهت الجلسة. سجّل دخولك تاني',
+  'Authentication required': 'سجّل دخولك الأول',
+  'Account is suspended': 'الحساب ده موقوف من الإدارة',
+  'Admin access required': 'الصفحة دي للأدمن بس',
+  'Account not found': 'الحساب مش موجود',
+  'Business not found': 'البيزنس مش موجود',
+  'Channel not found': 'القناة مش موجودة',
+  'Message not found': 'الرسالة مش موجودة',
+  'Post not found': 'المنشور مش موجود',
+  'No pending invitation for this member': 'مفيش دعوة مستنية للعضو ده',
+  'A name and a valid email are required': 'اكتب الاسم وبريد إلكتروني صحيح',
+  'Name and industry are required': 'اكتب اسم البيزنس ومجاله',
+  'Select at least one platform': 'اختار منصة واحدة على الأقل',
+  'Webhook URL must be a public HTTPS address': 'رابط الـ Webhook لازم يبدأ بـ https ويكون متاح للكل',
+  'Unsupported image format': 'نوع الصورة مش مدعوم. استخدم JPG أو PNG أو WebP أو GIF',
+  'Image exceeds 6MB limit': 'الصورة أكبر من المسموح',
+  'Upload failed': 'رفع الصورة فشل. جرّب تاني',
+  'Unsupported platform': 'المنصة دي مش مدعومة',
+  'Database unavailable': 'قاعدة البيانات مش متاحة دلوقتي. جرّب تاني بعد شوية',
+};
+
+/** What to tell the user when a request fails. */
 export function publishErrorText(err: unknown, lang: Language, fallback: string): string {
-  if (lang === 'ar' && err instanceof ApiError && err.code && ERROR_TEXT[err.code]) return ERROR_TEXT[err.code];
-  return err instanceof Error ? err.message : fallback;
+  const ar = lang === 'ar';
+  // fetch() throws a TypeError when the server cannot be reached
+  if (err instanceof TypeError) return ar ? 'مش قادرين نوصل للسيرفر. اتأكد من الإنترنت وجرّب تاني' : 'Could not reach the server. Check your connection and try again';
+  if (!(err instanceof Error)) return fallback;
+  if (!ar) return err.message || fallback;
+  return (err instanceof ApiError && err.code && ERROR_TEXT[err.code]) || MESSAGE_TEXT[err.message] || err.message || fallback;
+}
+
+export type AiReason = 'not-configured' | 'failed';
+
+/** Told next to ready-made text, so nobody takes it for an AI answer. */
+export function templateNotice(reason: AiReason | undefined, lang: Language): string {
+  const ar = lang === 'ar';
+  if (reason === 'failed') {
+    return ar ? 'ده نص جاهز مش من الذكاء الاصطناعي، لأن الخدمة ما ردتش. جرّب تاني بعد شوية.' : 'This is ready-made text, not AI: the service did not answer. Try again later.';
+  }
+  return ar ? 'ده نص جاهز مش من الذكاء الاصطناعي، لأن الخدمة لسه مش متفعّلة في التطبيق.' : 'This is ready-made text, not AI: the AI service is not enabled in this app yet.';
 }

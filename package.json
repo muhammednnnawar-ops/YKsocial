@@ -8,13 +8,14 @@
     "build": "vite build",
     "start": "node server.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-concurrency=1 tests/security.test.mjs tests/publishing.test.mjs tests/data.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/security.test.mjs tests/publishing.test.mjs tests/data.test.mjs tests/ux.test.mjs",
     "android:sync": "npm run build && npx cap sync android",
     "android:open": "npx cap open android"
   },
   "dependencies": {
     "express": "^4.21.2",
-    "mysql2": "^3.11.5"
+    "mysql2": "^3.11.5",
+    "nodemailer": "^11.1.0"
   },
   "devDependencies": {
     "@capacitor/android": "^6.2.0",

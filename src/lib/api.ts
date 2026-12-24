@@ -20,6 +20,24 @@ export function setAuthToken(token: string): void {
   }
 }
 
+/** Language and theme, remembered on this device. */
+export function loadPreference<T extends string>(key: 'lang' | 'theme', allowed: readonly T[]): T {
+  try {
+    const saved = localStorage.getItem(`novel_social_${key}`) as T;
+    return allowed.includes(saved) ? saved : allowed[0];
+  } catch {
+    return allowed[0];
+  }
+}
+
+export function savePreference(key: 'lang' | 'theme', value: string): void {
+  try {
+    localStorage.setItem(`novel_social_${key}`, value);
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
 const WORKSPACE_KEY = 'novel_social_workspace';
 
 /** Id of the joined workspace on screen, or '' for the user's own. */
@@ -199,6 +217,12 @@ export function mapAuthError(err: unknown, lang: Language): string {
       return isAr
         ? 'محاولات كثيرة. انتظر 15 دقيقة ثم حاول مرة أخرى.'
         : 'Too many attempts. Wait 15 minutes and try again.';
+    case 'auth/reset-unavailable':
+      return isAr
+        ? 'التطبيق مش متظبط لإرسال الإيميلات. اطلب من مسؤول التطبيق رابط لتغيير كلمة المرور.'
+        : 'This app cannot send emails yet. Ask the app administrator for a password link.';
+    case 'auth/reset-invalid':
+      return isAr ? 'الرابط ده انتهى أو اتستخدم قبل كده. اطلب رابط جديد.' : 'This link has expired or was already used. Ask for a new one.';
     case 'auth/email-reserved':
       return isAr
         ? 'هذا البريد يسجّل الدخول عبر Google أو Facebook فقط.'
@@ -206,6 +230,9 @@ export function mapAuthError(err: unknown, lang: Language): string {
     case 'maintenance':
       return isAr ? 'التطبيق في صيانة دلوقتي. جرّب تاني بعد شوية.' : 'The app is under maintenance. Please try again later.';
     default:
+      if (err instanceof TypeError) {
+        return isAr ? 'مش قادرين نوصل للسيرفر. اتأكد من الإنترنت وجرّب تاني.' : 'Could not reach the server. Check your connection and try again.';
+      }
       if (/suspended/i.test(msg)) {
         return isAr ? 'تم إيقاف هذا الحساب من قِبل الإدارة.' : 'This account has been suspended.';
       }

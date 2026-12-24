@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Building2,
@@ -36,18 +36,21 @@ import { OverviewView } from './components/OverviewView';
 import { TeamView } from './components/TeamView';
 import { TRANSLATIONS } from './i18n/translations';
 import {
+  ApiError,
   apiRequest,
   consumeLoginRedirect,
   exchangeLoginCode,
   fetchSession,
   getWorkspaceId,
+  loadPreference,
   logoutAccount,
   MAINTENANCE_EVENT,
+  savePreference,
   setWorkspaceId,
   WORKSPACE_DENIED_EVENT,
 } from './lib/api';
 import { clearComposerDraft } from './lib/composerDraft';
-import { mayDuplicate, publishErrorText, summarizePublish, type PublishResponse } from './lib/publishing';
+import { mayDuplicate, publishErrorText, summarizePublish, type AiReason, type PublishResponse } from './lib/publishing';
 import {
   closeInAppBrowser,
   downloadAndInstallUpdate,
@@ -112,14 +115,15 @@ interface WorkspacePayload {
 }
 
 export const App: React.FC = () => {
-  const [lang, setLang] = useState<Language>('ar');
-  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [lang, setLang] = useState<Language>(() => loadPreference('lang', ['ar', 'en']));
+  const [theme, setTheme] = useState<ThemeMode>(() => loadPreference('theme', ['light', 'dark']));
   const [section, setSection] = useState<NavSection>('overview');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<AuthMode | null>(null);
+  const [resetToken, setResetToken] = useState('');
   const [previewMode, setPreviewMode] = useState(false);
   const [globalAnnouncement, setGlobalAnnouncement] = useState('');
 
@@ -243,11 +247,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    savePreference('lang', lang);
   }, [lang]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     syncNativeStatusBar(theme);
+    savePreference('theme', theme);
   }, [theme]);
 
   useEffect(() => {
@@ -268,6 +274,7 @@ export const App: React.FC = () => {
     });
   }, [availableUpdate?.forceUpdate, mobileDrawerOpen, section, updateModalOpen]);
 
+  const refreshFailed = useRef(false);
   const refreshWorkspace = useCallback(async () => {
     const requested = getWorkspaceId();
     try {
@@ -288,10 +295,15 @@ export const App: React.FC = () => {
       setLiveLogs(ws.logs || []);
       setGlobalAnnouncement(ws.appSettings?.announcement || '');
       if (intRes?.platforms) setIntegrations(intRes.platforms);
+      refreshFailed.current = false;
     } catch (err) {
       console.error('Workspace refresh failed:', err);
+      // These two have their own screen or message. Told once, because this also runs on a timer
+      const handled = err instanceof ApiError && ['maintenance', 'workspace/denied'].includes(err.code || '');
+      if (!handled && !refreshFailed.current) pushToast(publishErrorText(err, document.documentElement.lang as Language, 'Could not load your data'));
+      refreshFailed.current = !handled;
     }
-  }, []);
+  }, [pushToast]);
 
   useEffect(() => {
     const onMaintenance = () => setMaintenance(true);
@@ -308,6 +320,20 @@ export const App: React.FC = () => {
       window.removeEventListener(WORKSPACE_DENIED_EVENT, onDenied);
     };
   }, [lang, pushToast, refreshWorkspace]);
+
+  // The link from the reset email. hashchange covers opening it in a tab that already shows the app
+  useEffect(() => {
+    const readResetLink = () => {
+      const token = /^#reset=([\w-]+)$/.exec(window.location.hash)?.[1];
+      if (!token) return;
+      window.history.replaceState({}, '', window.location.pathname + window.location.search);
+      setResetToken(token);
+      setAuthModalMode('reset');
+    };
+    readResetLink();
+    window.addEventListener('hashchange', readResetLink);
+    return () => window.removeEventListener('hashchange', readResetLink);
+  }, []);
 
   // Keep the invitation from the link until the invited person is signed in
   useEffect(() => {
@@ -595,6 +621,14 @@ export const App: React.FC = () => {
     setSection('overview');
   };
 
+  const handlePasswordReset = () => {
+    // Every earlier session has ended, this one included
+    handleSignOut();
+    setResetToken('');
+    setAuthModalMode('signin');
+    pushToast(lang === 'ar' ? 'كلمة المرور اتغيرت. ادخل بيها دلوقتي' : 'Password changed. Sign in with it now');
+  };
+
   const may = (permission: Permission) => !user || !workspace || workspace.permissions.includes(permission);
 
   const switchWorkspace = (id: string) => {
@@ -636,7 +670,7 @@ export const App: React.FC = () => {
       triggerHaptic(false);
       pushToast(lang === 'ar' ? 'تمت تهيئة 2 بيزنس بجميع القنوات بنجاح!' : 'Starter businesses synced!');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Error');
+      pushToast(publishErrorText(err, lang, 'Error'));
     } finally {
       setSeeding(false);
     }
@@ -665,7 +699,7 @@ export const App: React.FC = () => {
           : `Created & switched to "${payload.name}"`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = publishErrorText(err, lang, 'Error');
       pushToast(lang === 'ar' ? `تعذر حفظ البيزنس: ${msg}` : `Could not create business: ${msg}`);
       throw err;
     }
@@ -690,7 +724,7 @@ export const App: React.FC = () => {
       await refreshWorkspace();
       pushToast(lang === 'ar' ? 'تم حذف البيزنس' : 'Business removed');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Delete failed');
+      pushToast(publishErrorText(err, lang, 'Delete failed'));
     }
   };
 
@@ -830,25 +864,32 @@ export const App: React.FC = () => {
     if (!ensureSignedIn()) {
       return null;
     }
-    const res = await apiRequest<{
-      title: string;
-      content: string;
-      hashtags: string[];
-      firstComment?: string;
-    }>('/api/ai/generate', {
-      method: 'POST',
-      body: {
-        ...params,
-        language: params.language || lang,
-        businessName: activeBusiness?.name || 'Novel Social',
-      },
-    });
-    return {
-      title: res.title || '',
-      content: res.content || '',
-      firstComment: res.firstComment || '',
-      hashtags: Array.isArray(res.hashtags) ? res.hashtags : [],
-    };
+    try {
+      const res = await apiRequest<{
+        title: string;
+        content: string;
+        hashtags: string[];
+        firstComment?: string;
+        reason?: AiReason;
+      }>('/api/ai/generate', {
+        method: 'POST',
+        body: {
+          ...params,
+          language: params.language || lang,
+          businessName: activeBusiness?.name || 'Novel Social',
+        },
+      });
+      return {
+        title: res.title || '',
+        content: res.content || '',
+        firstComment: res.firstComment || '',
+        hashtags: Array.isArray(res.hashtags) ? res.hashtags : [],
+        templateReason: res.reason,
+      };
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Could not write the post'));
+      return null;
+    }
   };
 
   const handleReplyInbox = async (item: InboxItem, replyText: string): Promise<boolean> => {
@@ -877,18 +918,23 @@ export const App: React.FC = () => {
     await refreshWorkspace();
   };
 
-  const handleSuggestReplies = async (item: InboxItem): Promise<string[]> => {
-    if (!ensureSignedIn()) return [];
-    const res = await apiRequest<{ suggestions: string[] }>('/api/ai/reply-suggest', {
-      method: 'POST',
-      body: {
-        message: item.message,
-        platform: item.platform,
-        language: lang,
-        businessName: activeBusiness?.name || 'Novel Social',
-      },
-    });
-    return res.suggestions || [];
+  const handleSuggestReplies = async (item: InboxItem): Promise<{ suggestions: string[]; templateReason?: AiReason }> => {
+    if (!ensureSignedIn()) return { suggestions: [] };
+    try {
+      const res = await apiRequest<{ suggestions: string[]; reason?: AiReason }>('/api/ai/reply-suggest', {
+        method: 'POST',
+        body: {
+          message: item.message,
+          platform: item.platform,
+          language: lang,
+          businessName: activeBusiness?.name || 'Novel Social',
+        },
+      });
+      return { suggestions: res.suggestions || [], templateReason: res.reason };
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Could not suggest replies'));
+      return { suggestions: [] };
+    }
   };
 
   const handleCreateInboxItem = async (payload: {
@@ -898,17 +944,19 @@ export const App: React.FC = () => {
     senderHandle: string;
     message: string;
     sentiment: InboxItem['sentiment'];
-  }) => {
-    if (!ensureSignedIn()) return;
-    await apiRequest('/api/inbox', {
+  }): Promise<boolean> => {
+    if (!ensureSignedIn()) return false;
+    const done = await attempt(() => apiRequest('/api/inbox', {
       method: 'POST',
       body: {
         ...payload,
         businessId: activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '',
       },
-    });
+    }));
+    if (!done) return false;
     await refreshWorkspace();
     pushToast(lang === 'ar' ? 'تمت إضافة الرسالة لصندوق الوارد' : 'Message added');
+    return true;
   };
 
   const handleAddMedia = async (payload: {
@@ -918,17 +966,19 @@ export const App: React.FC = () => {
     folder: string;
     aspectRatio: string;
     tags: string[];
-  }) => {
-    if (!ensureSignedIn()) return;
-    await apiRequest('/api/media', {
+  }): Promise<boolean> => {
+    if (!ensureSignedIn()) return false;
+    const done = await attempt(() => apiRequest('/api/media', {
       method: 'POST',
       body: {
         ...payload,
         businessId: activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '',
       },
-    });
+    }));
+    if (!done) return false;
     await refreshWorkspace();
     pushToast(lang === 'ar' ? 'تمت إضافة الملف للمكتبة' : 'Media added');
+    return true;
   };
 
   const handleUploadMediaFile = async (payload: {
@@ -937,17 +987,19 @@ export const App: React.FC = () => {
     folder: string;
     aspectRatio: string;
     tags: string[];
-  }) => {
-    if (!ensureSignedIn()) return;
-    await apiRequest('/api/media/upload', {
+  }): Promise<boolean> => {
+    if (!ensureSignedIn()) return false;
+    const done = await attempt(() => apiRequest('/api/media/upload', {
       method: 'POST',
       body: {
         ...payload,
         businessId: activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '',
       },
-    });
+    }));
+    if (!done) return false;
     await refreshWorkspace();
     pushToast(lang === 'ar' ? 'تم رفع الصورة بنجاح' : 'Image uploaded');
+    return true;
   };
 
   const handleDeleteMedia = async (id: string) => {
@@ -973,17 +1025,19 @@ export const App: React.FC = () => {
     followersCount: number;
     autoPublish: boolean;
     webhookUrl: string;
-  }) => {
-    if (!ensureSignedIn()) return;
-    await apiRequest('/api/accounts', {
+  }): Promise<boolean> => {
+    if (!ensureSignedIn()) return false;
+    const done = await attempt(() => apiRequest('/api/accounts', {
       method: 'POST',
       body: {
         ...payload,
         businessId: activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '',
       },
-    });
+    }));
+    if (!done) return false;
     await refreshWorkspace();
     pushToast(lang === 'ar' ? 'تم ربط القناة بنجاح' : 'Channel connected');
+    return true;
   };
 
   const handleStartOAuth = async (platform: PlatformId) => {
@@ -1002,7 +1056,7 @@ export const App: React.FC = () => {
         await openInAppAuth(res.authorizationUrl);
       }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'OAuth not configured');
+      pushToast(publishErrorText(err, lang, 'OAuth not configured'));
     }
   };
 
@@ -1017,7 +1071,7 @@ export const App: React.FC = () => {
           : `Scheduler ran — published ${res.publishedCount} due posts`
       );
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Scheduler error');
+      pushToast(publishErrorText(err, lang, 'Scheduler error'));
     }
   };
 
@@ -1041,7 +1095,7 @@ export const App: React.FC = () => {
       await refreshWorkspace();
       pushToast(lang === 'ar' ? 'تم حفظ رابط الـ Webhook' : 'Webhook saved');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed to save webhook');
+      pushToast(publishErrorText(err, lang, 'Failed to save webhook'));
     }
   };
 
@@ -1588,7 +1642,10 @@ export const App: React.FC = () => {
           <AuthModal
             lang={lang}
             theme={theme}
+            key={authModalMode}
             initialMode={authModalMode}
+            resetToken={resetToken}
+            onPasswordReset={handlePasswordReset}
             onClose={() => setAuthModalMode(null)}
             onSuccess={handleAuthSuccess}
           />
@@ -1830,6 +1887,8 @@ export const App: React.FC = () => {
           {section === 'media' && (
             <MediaLibraryView
               t={t}
+              lang={lang}
+              onNotice={pushToast}
               assets={mediaAssets}
               onUseAsset={(asset) => {
                 setComposerMediaUrl(asset.url);
@@ -1969,7 +2028,10 @@ export const App: React.FC = () => {
         <AuthModal
           lang={lang}
           theme={theme}
+          key={authModalMode}
           initialMode={authModalMode}
+          resetToken={resetToken}
+          onPasswordReset={handlePasswordReset}
           onClose={() => setAuthModalMode(null)}
           onSuccess={handleAuthSuccess}
         />

@@ -1,5 +1,5 @@
 // Preloaded into the test server: fakes the platforms and records every request in MOCK_LOG.
-// Words inside the caption choose the behaviour (FB_FAIL, TOKEN_DEAD, LOST_REPLY, SLOW, COMMENT_FAIL).
+// Words inside the caption choose the behaviour (FB_FAIL, TOKEN_DEAD, LOST_REPLY, SLOW, COMMENT_FAIL, AI_FAIL, AI_DOWN).
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import https from 'node:https';
@@ -16,6 +16,14 @@ globalThis.fetch = async (input, init = {}) => {
   const body = Object.fromEntries(new URLSearchParams(String(init.body || '')));
   const auth = new Headers(init.headers).get('authorization') || '';
   log({ host: url.host, path: url.pathname, method, body, auth });
+
+  if (url.host === 'generativelanguage.googleapis.com') {
+    const prompt = JSON.parse(init.body).contents[0].parts[0].text;
+    if (prompt.includes('AI_DOWN')) throw new TypeError('fetch failed');
+    if (prompt.includes('AI_FAIL')) return json({ error: {} }, 500);
+    const text = JSON.stringify({ title: 'AI title', content: prompt, firstComment: '', hashtags: ['#ai'], suggestions: ['a', 'b', 'c'] });
+    return json({ candidates: [{ content: { parts: [{ text }] } }] });
+  }
 
   if (url.host === 'graph.facebook.com') {
     const parts = url.pathname.split('/').slice(2);
