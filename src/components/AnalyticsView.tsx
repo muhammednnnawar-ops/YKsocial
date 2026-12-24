@@ -1,5 +1,5 @@
-import React from 'react';
-import { Download } from 'lucide-react';
+import React, { useState } from 'react';
+import { Download, RefreshCw } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
 import {
   PLATFORMS,
@@ -14,6 +14,7 @@ interface AnalyticsViewProps {
   lang: Language;
   accounts: SocialAccount[];
   posts: SocialPost[];
+  onSync?: () => Promise<void>;
 }
 
 function fmtCompact(n: number): string {
@@ -29,7 +30,10 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   lang,
   accounts,
   posts,
+  onSync,
 }) => {
+  const [syncing, setSyncing] = useState(false);
+  const lastSync = posts.reduce((latest, p) => ((p.metrics?.syncedAt || '') > latest ? p.metrics.syncedAt! : latest), '');
   const totalImpressions = posts.reduce((acc, p) => acc + (p.metrics?.impressions || 0), 0);
   const totalInteractions = posts.reduce(
     (acc, p) =>
@@ -158,10 +162,36 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           <h1 className="page-title">{t.analytics.title}</h1>
           <p className="page-subtitle">{t.analytics.subtitle}</p>
         </div>
-        <button id="analytics-export-csv-btn" className="btn btn-secondary" onClick={exportCsv}>
-          <Download size={15} /> {t.actions.exportCsv}
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {onSync ? (
+            <button
+              id="analytics-sync-btn"
+              className="btn btn-primary"
+              disabled={syncing}
+              onClick={async () => {
+                setSyncing(true);
+                await onSync().finally(() => setSyncing(false));
+              }}
+            >
+              <RefreshCw size={15} /> {syncing ? '...' : lang === 'ar' ? 'تحديث الأرقام' : 'Refresh numbers'}
+            </button>
+          ) : null}
+          <button id="analytics-export-csv-btn" className="btn btn-secondary" onClick={exportCsv}>
+            <Download size={15} /> {t.actions.exportCsv}
+          </button>
+        </div>
       </div>
+
+      {onSync ? (
+        <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+          {lang === 'ar'
+            ? 'الأرقام من فيسبوك وإنستجرام، للمنشورات اللي اتنشرت من هنا في آخر 30 يوم، وبتتحدث كل 6 ساعات. باقي المنصات لسه مش مدعومة.'
+            : 'Numbers come from Facebook and Instagram, for posts published from here in the last 30 days, and refresh every 6 hours. Other platforms are not supported yet.'}{' '}
+          {lastSync
+            ? `${lang === 'ar' ? 'آخر تحديث:' : 'Last update:'} ${new Date(lastSync).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US')}`
+            : lang === 'ar' ? 'لسه مفيش أرقام اتجابت.' : 'No numbers have been fetched yet.'}
+        </p>
+      ) : null}
 
       {/* Summary KPIs */}
       <div className="kpi-grid">
@@ -325,7 +355,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                           color: ratio >= 0.65 ? '#ffffff' : 'var(--text-primary)',
                         }}
                       >
-                        {val > 0 ? fmtCompact(val) : '—'}
+                        {val > 0 ? fmtCompact(val) : '-'}
                       </div>
                     );
                   })}

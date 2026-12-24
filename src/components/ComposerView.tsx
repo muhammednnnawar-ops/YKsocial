@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -22,6 +22,7 @@ import {
   type SocialAccount,
   type SocialPost,
 } from '../types/social';
+import { clearComposerDraft, loadComposerDraft, storeComposerDraft } from '../lib/composerDraft';
 import { buildCaption, canDeliver, parseHashtags } from '../lib/publishing';
 import { PlatformBadge, PlatformIcon } from './PlatformBadge';
 
@@ -33,6 +34,7 @@ interface ComposerViewProps {
   initialMediaUrl?: string;
   initialScheduledDate?: string;
   editingPost?: SocialPost | null;
+  mayPublish: boolean;
   onClearEditing: () => void;
   onSavePost: (
     payload: {
@@ -50,7 +52,7 @@ interface ComposerViewProps {
       channelIds: SocialPost['channelIds'];
     },
     publishImmediately: boolean
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onGenerateAI: (input: {
     topic: string;
     tone: string;
@@ -63,6 +65,8 @@ interface ComposerViewProps {
     hashtags: string[];
   } | null>;
 }
+
+const DEFAULT_HASHTAGS = '#NovelSocial #تسويق_رقمي';
 
 function toLocalDateTimeInput(iso?: string): string {
   const date = iso ? new Date(iso) : new Date(Date.now() + 2 * 3600 * 1000);
@@ -80,24 +84,27 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   initialMediaUrl,
   initialScheduledDate,
   editingPost,
+  mayPublish,
   onClearEditing,
   onSavePost,
   onGenerateAI,
 }) => {
+  const [draft] = useState(loadComposerDraft);
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>(() => {
+    if (draft.selectedPlatforms?.length) return draft.selectedPlatforms;
     const ready = PLATFORM_LIST.map((p) => p.id).filter((id) => accounts.some((a) => a.platform === id && canDeliver(a)));
     return ready.length ? ready : ['instagram', 'facebook', 'tiktok'];
   });
-  const [chosenChannels, setChosenChannels] = useState<NonNullable<SocialPost['channelIds']>>({});
+  const [chosenChannels, setChosenChannels] = useState<NonNullable<SocialPost['channelIds']>>(draft.chosenChannels || {});
   const [previewPlatform, setPreviewPlatform] = useState<PlatformId>(selectedPlatforms[0]);
-  const [title, setTitle] = useState('');
-  const [content, setContent] = useState('');
-  const [hashtagsText, setHashtagsText] = useState('#NovelSocial #تسويق_رقمي');
-  const [campaign, setCampaign] = useState('');
-  const [firstComment, setFirstComment] = useState('');
-  const [mediaUrl, setMediaUrl] = useState('');
-  const [mediaType, setMediaType] = useState<SocialPost['mediaType']>('none');
-  const [scheduleInput, setScheduleInput] = useState(toLocalDateTimeInput());
+  const [title, setTitle] = useState(draft.title || '');
+  const [content, setContent] = useState(draft.content || '');
+  const [hashtagsText, setHashtagsText] = useState(draft.hashtagsText ?? DEFAULT_HASHTAGS);
+  const [campaign, setCampaign] = useState(draft.campaign || '');
+  const [firstComment, setFirstComment] = useState(draft.firstComment || '');
+  const [mediaUrl, setMediaUrl] = useState(draft.mediaUrl || '');
+  const [mediaType, setMediaType] = useState<SocialPost['mediaType']>(draft.mediaType || 'none');
+  const [scheduleInput, setScheduleInput] = useState(draft.scheduleInput || toLocalDateTimeInput());
   const [saving, setSaving] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -107,7 +114,26 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   const [aiLang, setAiLang] = useState<'ar' | 'en' | 'bilingual'>(lang === 'ar' ? 'ar' : 'en');
   const [aiBusy, setAiBusy] = useState(false);
 
+  const wasEditing = useRef(false);
   useEffect(() => {
+    if (!editingPost && wasEditing.current) {
+      // Done with the edited post: bring back whatever was being written before it
+      const previous = loadComposerDraft();
+      setTitle(previous.title || '');
+      setContent(previous.content || '');
+      setHashtagsText(previous.hashtagsText ?? DEFAULT_HASHTAGS);
+      setCampaign(previous.campaign || '');
+      setFirstComment(previous.firstComment || '');
+      setMediaUrl(previous.mediaUrl || '');
+      setMediaType(previous.mediaType || 'none');
+      setScheduleInput(previous.scheduleInput || toLocalDateTimeInput());
+      setChosenChannels(previous.chosenChannels || {});
+      if (previous.selectedPlatforms?.length) {
+        setSelectedPlatforms(previous.selectedPlatforms);
+        setPreviewPlatform(previous.selectedPlatforms[0]);
+      }
+    }
+    wasEditing.current = Boolean(editingPost);
     if (editingPost) {
       setTitle(editingPost.title);
       setContent(editingPost.content);
@@ -137,6 +163,12 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       setScheduleInput(`${initialScheduledDate}T19:30`);
     }
   }, [initialScheduledDate]);
+
+  // Saved posts are safe on the server; only new writing needs keeping
+  useEffect(() => {
+    if (editingPost) return;
+    storeComposerDraft({ title, content, hashtagsText, campaign, firstComment, mediaUrl, mediaType, scheduleInput, selectedPlatforms, chosenChannels });
+  }, [editingPost, title, content, hashtagsText, campaign, firstComment, mediaUrl, mediaType, scheduleInput, selectedPlatforms, chosenChannels]);
 
   const togglePlatform = (pid: PlatformId) => {
     setSelectedPlatforms((prev) => {
@@ -221,7 +253,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
     setSaving(true);
     try {
-      await onSavePost(
+      const saved = await onSavePost(
         {
           id: editingPost?.id,
           title: title.trim().slice(0, 160),
@@ -229,7 +261,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           platforms: selectedPlatforms,
           status: targetStatus,
           scheduledAt:
-            targetStatus === 'scheduled' || targetStatus === 'pending_approval'
+            (targetStatus === 'scheduled' || targetStatus === 'pending_approval') && scheduleInput
               ? new Date(scheduleInput).toISOString()
               : undefined,
           mediaUrl: mediaUrl.trim(),
@@ -241,11 +273,15 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         },
         publishImmediately
       );
+      if (!saved) return;
       if (!editingPost) {
+        clearComposerDraft();
         setTitle('');
         setContent('');
         setFirstComment('');
         setCampaign('');
+        setMediaUrl('');
+        setMediaType('none');
       }
       onClearEditing();
     } finally {
@@ -598,6 +634,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 borderTop: '1px solid var(--border-hairline)',
               }}
             >
+              {mayPublish ? (<>
               <button
                 id="composer-publish-now-btn"
                 className="btn btn-primary"
@@ -618,6 +655,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 <Calendar size={15} />
                 {t.actions.schedulePost}
               </button>
+              </>) : null}
               <button
                 id="composer-approval-btn"
                 className="btn btn-secondary"

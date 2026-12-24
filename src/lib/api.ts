@@ -20,10 +20,35 @@ export function setAuthToken(token: string): void {
   }
 }
 
+const WORKSPACE_KEY = 'novel_social_workspace';
+
+/** Id of the joined workspace on screen, or '' for the user's own. */
+export function getWorkspaceId(): string {
+  try {
+    return localStorage.getItem(WORKSPACE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setWorkspaceId(id: string): void {
+  try {
+    if (id) localStorage.setItem(WORKSPACE_KEY, id);
+    else localStorage.removeItem(WORKSPACE_KEY);
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+/** Fired on window when a request finds the app in maintenance, or the open workspace out of reach. */
+export const MAINTENANCE_EVENT = 'novel-social:maintenance';
+export const WORKSPACE_DENIED_EVENT = 'novel-social:workspace-denied';
+
 export function getAuthHeaders(): Record<string, string> {
   const token = getAuthToken();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (token && getWorkspaceId()) headers['X-Workspace-Id'] = getWorkspaceId();
   return headers;
 }
 
@@ -41,6 +66,7 @@ export async function apiRequest<T = unknown>(
   path: string,
   options: { method?: string; body?: unknown } = {}
 ): Promise<T> {
+  const signedIn = Boolean(getAuthToken());
   const resp = await fetch(`${getApiBaseUrl()}${path}`, {
     method: options.method || 'GET',
     headers: getAuthHeaders(),
@@ -48,6 +74,11 @@ export async function apiRequest<T = unknown>(
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
+    if (signedIn && data?.code === 'maintenance') window.dispatchEvent(new Event(MAINTENANCE_EVENT));
+    if (data?.code === 'workspace/denied' && getWorkspaceId()) {
+      setWorkspaceId('');
+      window.dispatchEvent(new Event(WORKSPACE_DENIED_EVENT));
+    }
     throw new ApiError(data?.error || `Request failed (${resp.status})`, resp.status, data?.code);
   }
   return data as T;
@@ -135,6 +166,8 @@ export async function fetchSession(): Promise<{
   try {
     return await apiRequest<{ user: UserProfile; appSettings: AppSettings }>('/api/auth/me');
   } catch (err) {
+    // The joined workspace is gone, not the session: continue in the user's own
+    if (err instanceof ApiError && err.code === 'workspace/denied') return fetchSession();
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
       setAuthToken('');
     }
@@ -144,6 +177,7 @@ export async function fetchSession(): Promise<{
 
 export function logoutAccount(): void {
   setAuthToken('');
+  setWorkspaceId('');
 }
 
 export function mapAuthError(err: unknown, lang: Language): string {
@@ -169,6 +203,8 @@ export function mapAuthError(err: unknown, lang: Language): string {
       return isAr
         ? 'هذا البريد يسجّل الدخول عبر Google أو Facebook فقط.'
         : 'This email can only sign in with Google or Facebook.';
+    case 'maintenance':
+      return isAr ? 'التطبيق في صيانة دلوقتي. جرّب تاني بعد شوية.' : 'The app is under maintenance. Please try again later.';
     default:
       if (/suspended/i.test(msg)) {
         return isAr ? 'تم إيقاف هذا الحساب من قِبل الإدارة.' : 'This account has been suspended.';

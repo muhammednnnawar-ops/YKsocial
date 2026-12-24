@@ -28,6 +28,8 @@ interface CalendarViewProps {
   onEditPost: (post: SocialPost) => void;
   onPublishPost: (post: SocialPost) => void;
   onDeletePost: (postId: string) => void;
+  mayEdit: boolean;
+  mayPublish: boolean;
   publishingId: string | null;
 }
 
@@ -39,8 +41,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onEditPost,
   onPublishPost,
   onDeletePost,
+  mayEdit,
+  mayPublish,
   publishingId,
 }) => {
+  // Same rules as the server: without "publish", only drafts and posts awaiting approval can be removed
+  const editable = (post: SocialPost) => mayEdit && canEdit(post) && (mayPublish || post.status !== 'scheduled');
+  const deletable = (post: SocialPost) => mayPublish || (mayEdit && ['draft', 'pending_approval'].includes(post.status));
   const [viewMode, setViewMode] = useState<'month' | 'list'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'list' : 'month'
   );
@@ -348,12 +355,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 <PublishResults post={post} lang={lang} />
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                {canEdit(post) ? (
+                {editable(post) ? (
                   <button className="btn btn-secondary btn-sm" onClick={() => onEditPost(post)}>
                     <Edit3 size={13} /> {t.actions.edit}
                   </button>
                 ) : null}
-                {canPublish(post) ? (
+                {mayPublish && canPublish(post) ? (
                   <button
                     className="btn btn-primary btn-sm"
                     disabled={publishingId === post.id}
@@ -362,13 +369,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     <Send size={13} /> {t.actions.publishNow}
                   </button>
                 ) : null}
-                <button
-                  className="btn btn-danger-soft btn-sm"
-                  onClick={() => onDeletePost(post.id)}
-                  aria-label={t.actions.delete}
-                >
-                  <Trash2 size={13} />
-                </button>
+                {deletable(post) ? (
+                  <button
+                    className="btn btn-danger-soft btn-sm"
+                    onClick={() => onDeletePost(post.id)}
+                    aria-label={t.actions.delete}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                ) : null}
               </div>
             </div>
           ))}
@@ -407,7 +416,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <PublishResults post={selectedPost} lang={lang} />
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {canEdit(selectedPost) ? (
+              {editable(selectedPost) ? (
                 <button
                   className="btn btn-secondary"
                   onClick={() => {
@@ -419,7 +428,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <Edit3 size={14} /> {t.actions.edit}
                 </button>
               ) : null}
-              {canPublish(selectedPost) ? (
+              {mayPublish && canPublish(selectedPost) ? (
                 <button
                   className="btn btn-primary"
                   disabled={publishingId === selectedPost.id}
@@ -432,16 +441,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <Send size={14} /> {t.actions.publishNow}
                 </button>
               ) : null}
-              <button
-                className="btn btn-danger-soft"
-                onClick={() => {
-                  const id = selectedPost.id;
-                  setSelectedPost(null);
-                  onDeletePost(id);
-                }}
-              >
-                <Trash2 size={14} /> {t.actions.delete}
-              </button>
+              {deletable(selectedPost) ? (
+                <button
+                  className="btn btn-danger-soft"
+                  onClick={() => {
+                    const id = selectedPost.id;
+                    setSelectedPost(null);
+                    onDeletePost(id);
+                  }}
+                >
+                  <Trash2 size={14} /> {t.actions.delete}
+                </button>
+              ) : null}
             </div>
           </div>
         </div>

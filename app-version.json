@@ -1,8 +1,8 @@
 {
-  "version": "2.3.0",
-  "versionCode": 4,
+  "version": "2.4.0",
+  "versionCode": 5,
   "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
-  "releaseNotesAr": "إصلاح النشر: اختيار القناة، ونتيجة واضحة لكل قناة، ومنع تكرار المنشور، ودعم الفيديو والتعليق الأول.",
-  "releaseNotesEn": "Publishing fixes: choose the channel, see a clear result for each one, no duplicate posts, and support for videos and first comments.",
+  "releaseNotesAr": "دعوات وصلاحيات حقيقية للفريق، مسودة ما بتضيعش، تأكيد قبل الحذف، وأرقام فيسبوك وإنستجرام في التحليلات.",
+  "releaseNotesEn": "Real team invitations and permissions, drafts that survive, confirmation before deleting, and Facebook and Instagram numbers in Analytics.",
   "forceUpdate": false
 }

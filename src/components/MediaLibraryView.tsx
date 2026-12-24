@@ -23,6 +23,7 @@ interface MediaLibraryViewProps {
     tags: string[];
   }) => Promise<void>;
   onDeleteAsset: (assetId: string) => Promise<void>;
+  mayEdit: boolean;
 }
 
 export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
@@ -32,6 +33,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   onAddAsset,
   onUploadFile,
   onDeleteAsset,
+  mayEdit,
 }) => {
   const [folderFilter, setFolderFilter] = useState<string>('all');
   const [showModal, setShowModal] = useState(false);
@@ -107,7 +109,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
           <h1 className="page-title">{t.media.title}</h1>
           <p className="page-subtitle">{t.media.subtitle}</p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {mayEdit ? <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <input
             ref={fileInputRef}
             type="file"
@@ -126,7 +128,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
           <button id="media-add-btn" className="btn btn-secondary" onClick={() => setShowModal(true)}>
             <Plus size={15} /> {t.actions.addMedia}
           </button>
-        </div>
+        </div> : null}
       </div>
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -169,7 +171,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                   </span>
                 ))}
               </div>
-              <div style={{ display: 'flex', gap: 6, marginTop: 'auto', paddingTop: 6 }}>
+              {mayEdit ? <div style={{ display: 'flex', gap: 6, marginTop: 'auto', paddingTop: 6 }}>
                 <button
                   className="btn btn-primary btn-sm"
                   style={{ flex: 1 }}
@@ -184,7 +186,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                 >
                   <Trash2 size={13} />
                 </button>
-              </div>
+              </div> : null}
             </div>
           </article>
         ))}

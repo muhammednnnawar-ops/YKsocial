@@ -82,6 +82,15 @@ export function summarizePublish(res: PublishResponse, lang: Language): string {
 }
 
 const ERROR_TEXT: Record<string, string> = {
+  'workspace/forbidden': 'صلاحيتك في الفريق مش بتسمح بكده',
+  'workspace/needs-approver': 'صلاحيتك بتسمح تجهز المنشور وتبعته للموافقة بس',
+  'workspace/platform': 'المنصة دي مش من المنصات المخصصة ليك',
+  'workspace/denied': 'مبقاش ليك صلاحية على مساحة العمل دي',
+  'invite/invalid': 'الدعوة مش صالحة أو انتهت. اطلب رابط جديد',
+  'invite/other-email': 'الدعوة دي لبريد تاني. ادخل بالبريد اللي اتبعتله الدعوة',
+  'invite/own': 'دي مساحة العمل بتاعتك أصلاً',
+  'analytics/too-soon': 'الأرقام لسه متحدثة. جرّب كمان كام دقيقة',
+  maintenance: 'التطبيق في صيانة دلوقتي. جرّب تاني بعد شوية',
   'post/needs-approval': 'المنشور لازم يتوافق عليه قبل النشر',
   'post/publishing': 'المنشور بيتنشر دلوقتي',
   'post/published': 'المنشور اتنشر قبل كده',

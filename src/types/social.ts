@@ -72,6 +72,7 @@ export interface PostMetrics {
   comments: number;
   shares: number;
   clicks: number;
+  syncedAt?: string;
 }
 
 export interface PublishResult {
@@ -123,6 +124,9 @@ export interface InboxItem {
   status: 'unread' | 'replied' | 'archived';
   replyText?: string;
   repliedAt?: string;
+  /** Missing on replies written before the app could send them: those were only saved. */
+  replyStatus?: 'sent' | 'saved' | 'failed';
+  canReply?: boolean;
   createdAt: string;
 }
 
@@ -147,8 +151,27 @@ export interface TeamMember {
   email: string;
   role: 'admin' | 'editor' | 'approver' | 'analyst';
   status: 'active' | 'invited';
+  inviteExpiresAt?: string;
   assignedPlatforms: PlatformId[];
   createdAt: string;
+}
+
+export type Permission = 'content' | 'publish' | 'channels' | 'owner';
+
+/** The workspace on screen. An empty id is the user's own. */
+export interface WorkspaceInfo {
+  id: string;
+  role: 'owner' | TeamMember['role'];
+  permissions: Permission[];
+  platforms: PlatformId[] | null;
+}
+
+/** A workspace of someone else that the user joined through an invitation. */
+export interface Membership {
+  id: string;
+  role: TeamMember['role'];
+  ownerName: string;
+  businessName?: string;
 }
 
 export interface ActivityLog {

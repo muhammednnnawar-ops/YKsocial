@@ -233,9 +233,18 @@ async function initDatabase() {
       // Column already exists
     }
 
-    for (const column of ['channel_ids_json TEXT', 'publish_results_json TEXT']) {
+    for (const column of [
+      'posts ADD COLUMN channel_ids_json TEXT',
+      'posts ADD COLUMN publish_results_json TEXT',
+      'inbox_items ADD COLUMN external_id VARCHAR(190)',
+      'inbox_items ADD COLUMN reply_url VARCHAR(500)',
+      'inbox_items ADD COLUMN reply_status VARCHAR(24)',
+      'team_members ADD COLUMN user_id VARCHAR(64)',
+      'team_members ADD COLUMN invite_hash VARCHAR(64)',
+      'team_members ADD COLUMN invite_expires_at VARCHAR(40)',
+    ]) {
       try {
-        await pool.query(`ALTER TABLE posts ADD COLUMN ${column}`);
+        await pool.query(`ALTER TABLE ${column}`);
       } catch (err) {
         if (err?.code !== 'ER_DUP_FIELDNAME') throw err;
       }
@@ -310,7 +319,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Cron-Secret');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Cron-Secret,X-Workspace-Id');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
@@ -683,19 +692,84 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Invalid or expired session token' });
   }
   try {
-    const [rows] = await pool.query('SELECT * FROM users WHERE id = ? LIMIT 1', [decoded.uid]);
+    const [rows] = await pool.query(
+      "SELECT u.*, (SELECT maintenance_mode FROM app_settings WHERE id = 'global') AS maintenance FROM users u WHERE u.id = ? LIMIT 1",
+      [decoded.uid]
+    );
     if (!rows.length) return res.status(401).json({ error: 'Account not found' });
     const user = rows[0];
     if (user.status === 'suspended') {
       return res.status(403).json({ error: 'Account is suspended' });
     }
+    if (user.maintenance && user.role !== 'admin') return underMaintenance(res);
     req.user = serializeUser(user);
+    req.ws = await resolveWorkspace(req.user, String(req.headers['x-workspace-id'] || ''));
+    if (!req.ws) {
+      return res.status(403).json({ error: 'You no longer have access to this workspace', code: 'workspace/denied' });
+    }
     next();
   } catch (err) {
     console.error('Auth lookup error:', err);
     return res.status(500).json({ error: 'Database unavailable' });
   }
 }
+
+function underMaintenance(res) {
+  return res.status(503).json({ error: 'The app is under maintenance. Please try again later.', code: 'maintenance' });
+}
+
+async function isUnderMaintenance() {
+  const [rows] = await pool.query("SELECT maintenance_mode FROM app_settings WHERE id = 'global' LIMIT 1");
+  return Boolean(rows[0]?.maintenance_mode);
+}
+
+// What each team role may do in the owner's workspace. Everyone who joined may read.
+// Businesses, the team and OAuth linking always stay with the owner.
+const ROLE_PERMISSIONS = {
+  owner: ['content', 'publish', 'channels', 'owner'],
+  admin: ['content', 'publish', 'channels'],
+  approver: ['content', 'publish'],
+  editor: ['content'],
+  analyst: [],
+};
+
+async function firstBusinessId(ownerId) {
+  const [rows] = await pool.query('SELECT id FROM businesses WHERE owner_id = ? ORDER BY created_at ASC LIMIT 1', [ownerId]);
+  return rows[0]?.id || '';
+}
+
+// No header means the user's own workspace. Otherwise the header holds the id of an accepted team membership.
+// Checked on every request, so removing a member takes effect immediately.
+async function resolveWorkspace(user, membershipId) {
+  if (!membershipId) return { id: '', ownerId: user.uid, role: 'owner', businessIds: null, platforms: null };
+  const [rows] = await pool.query(
+    `SELECT t.* FROM team_members t JOIN users o ON o.id = t.owner_id AND o.status = 'active'
+     WHERE t.id = ? AND t.user_id = ? AND t.status = 'active' LIMIT 1`,
+    [membershipId, user.uid]
+  );
+  const m = rows[0];
+  if (!m) return null;
+  let businessIds = null;
+  if (m.business_id) {
+    businessIds = [m.business_id];
+    // Items saved without a business are shown under the first one
+    if ((await firstBusinessId(m.owner_id)) === m.business_id) businessIds.push('');
+  }
+  return { id: m.id, ownerId: m.owner_id, role: TEAM_ROLES.includes(m.role) ? m.role : 'analyst', businessIds, platforms: safeJsonParse(m.assigned_platforms_json, []) };
+}
+
+const can = (permission) => (req, res, next) =>
+  ROLE_PERMISSIONS[req.ws.role].includes(permission)
+    ? next()
+    : res.status(403).json({ error: 'Your team role does not allow this', code: 'workspace/forbidden' });
+
+const mayUsePlatforms = (ws, platforms) => !ws.platforms || platforms.every((p) => ws.platforms.includes(p));
+const platformDenied = (res) => res.status(403).json({ error: 'This platform is not assigned to you', code: 'workspace/platform' });
+
+// SQL condition for the rows this workspace member may touch
+const scope = (ws, column = 'business_id') =>
+  `owner_id = ${mysql.escape(ws.ownerId)}${ws.businessIds ? ` AND ${column} IN (${ws.businessIds.map((id) => mysql.escape(id)).join(', ')})` : ''}`;
+const businessFor = (ws, businessId) => (ws.businessIds ? ws.businessIds[0] : String(businessId || '').slice(0, 64));
 
 function requireAdmin(req, res, next) {
   if (!req.user || req.user.role !== 'admin') {
@@ -764,6 +838,7 @@ app.post('/api/auth/register', async (req, res) => {
     // Only the very first account becomes admin here: this form does not prove who owns the email.
     const isAdminUser = Number(countRow?.cnt || 0) === 0;
 
+    if (!isAdminUser && settingsRows[0]?.maintenance_mode) return underMaintenance(res);
     if (!regOpen && !isAdminUser) {
       return res.status(403).json({ error: 'Registration is currently closed by administrator.' });
     }
@@ -832,6 +907,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     rateBuckets.delete(attemptKey);
+    if (row.role !== 'admin' && (await isUnderMaintenance())) return underMaintenance(res);
     const now = new Date().toISOString();
     await pool.query('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, row.id]);
     row.last_seen_at = now;
@@ -939,6 +1015,7 @@ app.post('/api/auth/oauth/exchange', async (req, res) => {
   if (!rows.length) return res.status(401).json({ error: 'Account not found' });
   const user = serializeUser(rows[0]);
   if (user.status === 'suspended') return res.status(403).json({ error: 'Account is suspended' });
+  if (user.role !== 'admin' && (await isUnderMaintenance())) return underMaintenance(res);
   res.json({ token: signJwt({ uid: user.uid, email: user.email, role: user.role }), user });
 });
 
@@ -1042,17 +1119,29 @@ app.get('/api/auth/oauth/facebook/callback', async (req, res) => {
 // ================= WORKSPACE SNAPSHOT =================
 app.get('/api/workspace', requireAuth, async (req, res) => {
   try {
-    const uid = req.user.uid;
-    const [bizRows] = await pool.query('SELECT * FROM businesses WHERE owner_id = ? ORDER BY created_at ASC', [uid]);
-    const [accRows] = await pool.query('SELECT * FROM social_accounts WHERE owner_id = ? ORDER BY created_at ASC', [uid]);
-    const [postRows] = await pool.query('SELECT * FROM posts WHERE owner_id = ? ORDER BY created_at DESC', [uid]);
-    const [inboxRows] = await pool.query('SELECT * FROM inbox_items WHERE owner_id = ? ORDER BY created_at DESC', [uid]);
-    const [mediaRows] = await pool.query('SELECT * FROM media_assets WHERE owner_id = ? ORDER BY created_at DESC', [uid]);
-    const [teamRows] = await pool.query('SELECT * FROM team_members WHERE owner_id = ? ORDER BY created_at DESC', [uid]);
-    const [logRows] = await pool.query('SELECT * FROM activity_logs WHERE owner_id = ? ORDER BY created_at DESC LIMIT 40', [uid]);
+    const { ws } = req;
+    const mine = scope(ws);
+    const [bizRows] = await pool.query(`SELECT * FROM businesses WHERE ${scope(ws, 'id')} ORDER BY created_at ASC`);
+    const [memberships] = await pool.query(
+      `SELECT t.id, t.role, o.display_name AS owner_name, b.name AS business_name
+       FROM team_members t JOIN users o ON o.id = t.owner_id AND o.status = 'active' LEFT JOIN businesses b ON b.id = t.business_id
+       WHERE t.user_id = ? AND t.status = 'active' ORDER BY t.created_at ASC`,
+      [req.user.uid]
+    );
+    const [accRows] = await pool.query(`SELECT * FROM social_accounts WHERE ${mine} ORDER BY created_at ASC`);
+    const [postRows] = await pool.query(`SELECT * FROM posts WHERE ${mine} ORDER BY created_at DESC`);
+    const [inboxRows] = await pool.query(`SELECT * FROM inbox_items WHERE ${mine} ORDER BY created_at DESC`);
+    const [mediaRows] = await pool.query(`SELECT * FROM media_assets WHERE ${mine} ORDER BY created_at DESC`);
+    const [teamRows] = ws.role === 'owner' ? await pool.query(`SELECT * FROM team_members WHERE ${mine} ORDER BY created_at DESC`) : [[]];
+    const [logRows] = await pool.query(`SELECT * FROM activity_logs WHERE ${mine} ORDER BY created_at DESC LIMIT 40`);
+    // Webhook addresses work like passwords: only people who manage channels see them in full
+    const seesWebhooks = ROLE_PERMISSIONS[ws.role].includes('channels');
+    const shownWebhook = (url) => (!url ? undefined : seesWebhooks ? url : `${parseWebhookUrl(url)?.origin || ''}/...`);
     const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
 
     res.json({
+      workspace: { id: ws.id, role: ws.role, permissions: ROLE_PERMISSIONS[ws.role], platforms: ws.platforms },
+      memberships: memberships.map((m) => ({ id: m.id, role: m.role, ownerName: m.owner_name, businessName: m.business_name || undefined })),
       businesses: bizRows.map((r) => ({
         id: r.id,
         ownerId: r.owner_id,
@@ -1077,7 +1166,7 @@ app.get('/api/workspace', requireAuth, async (req, res) => {
         engagementRate: r.engagement_rate,
         monthlyReach: r.monthly_reach,
         autoPublish: Boolean(r.auto_publish),
-        webhookUrl: r.webhook_url || undefined,
+        webhookUrl: shownWebhook(r.webhook_url),
         oauthConnected: Boolean(r.oauth_connected),
         createdAt: r.created_at,
         updatedAt: r.updated_at,
@@ -1117,6 +1206,8 @@ app.get('/api/workspace', requireAuth, async (req, res) => {
         status: r.status,
         replyText: r.reply_text || undefined,
         repliedAt: r.replied_at || undefined,
+        replyStatus: r.reply_status || undefined,
+        canReply: Boolean(r.reply_url),
         createdAt: r.created_at,
       })),
       media: mediaRows.map((r) => ({
@@ -1139,6 +1230,7 @@ app.get('/api/workspace', requireAuth, async (req, res) => {
         email: r.email,
         role: r.role,
         status: r.status,
+        inviteExpiresAt: r.status === 'invited' ? r.invite_expires_at || undefined : undefined,
         assignedPlatforms: safeJsonParse(r.assigned_platforms_json, []),
         createdAt: r.created_at,
       })),
@@ -1167,7 +1259,7 @@ app.get('/api/workspace', requireAuth, async (req, res) => {
 });
 
 // ================= BUSINESSES CRUD =================
-app.post('/api/businesses', requireAuth, async (req, res) => {
+app.post('/api/businesses', requireAuth, can('owner'), async (req, res) => {
   try {
     const { name = '', industry = '', brandColor = '#D94E2A', timezone = 'Africa/Cairo', website = '', description = '' } = req.body || {};
     if (!String(name).trim() || !String(industry).trim()) {
@@ -1189,16 +1281,96 @@ app.post('/api/businesses', requireAuth, async (req, res) => {
   }
 });
 
-app.delete('/api/businesses/:id', requireAuth, async (req, res) => {
-  await pool.query('DELETE FROM businesses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+app.delete('/api/businesses/:id', requireAuth, can('owner'), async (req, res) => {
+  const { uid } = req.user;
+  const { id } = req.params;
+  const conn = await pool.getConnection();
+  let files = [];
+  try {
+    await conn.beginTransaction();
+    const [removed] = await conn.query('DELETE FROM businesses WHERE id = ? AND owner_id = ?', [id, uid]);
+    if (!removed.affectedRows) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Business not found' });
+    }
+    const [media] = await conn.query(
+      'SELECT url FROM media_assets WHERE business_id = ? AND owner_id = ? UNION SELECT media_url FROM posts WHERE business_id = ? AND owner_id = ?',
+      [id, uid, id, uid]
+    );
+    files = media.map((m) => m.url);
+    for (const table of ['posts', 'social_accounts', 'inbox_items', 'media_assets', 'team_members', 'activity_logs']) {
+      await conn.query(`DELETE FROM ${table} WHERE business_id = ? AND owner_id = ?`, [id, uid]);
+    }
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+  await cleanUpAfterDelete(uid, files);
   res.json({ ok: true });
 });
 
+// The rows are already gone: a problem here is logged and must not turn a finished delete into an error
+async function cleanUpAfterDelete(ownerId, urls = []) {
+  try {
+    await pruneTokens(ownerId);
+    for (const url of urls) await removeUnusedUpload(url);
+  } catch (err) {
+    console.error('Cleanup after delete failed:', err);
+  }
+}
+
+// Forgets platform tokens that no remaining channel uses
+async function pruneTokens(ownerId) {
+  const [accounts] = await pool.query('SELECT id, platform FROM social_accounts WHERE owner_id = ? AND oauth_connected = 1', [ownerId]);
+  const [tokens] = await pool.query('SELECT * FROM oauth_tokens WHERE owner_id = ?', [ownerId]);
+  const isMeta = (platform) => platform === 'facebook' || platform === 'instagram';
+  const metaIds = new Set(accounts.filter((a) => isMeta(a.platform)).map((a) => a.id.split('_').pop()));
+  for (const row of tokens) {
+    let payload = null;
+    try {
+      payload = decryptStoredToken(row.encrypted_payload);
+    } catch {
+      // Unreadable: decided below by platform alone
+    }
+    let used;
+    if (isMeta(row.platform)) {
+      const pages = (payload?.pages || []).filter((page) =>
+        [page.id, page.instagram_business_account?.id, page.connected_instagram_account?.id].some((id) => id && metaIds.has(String(id)))
+      );
+      const igIds = (payload?.igIds || []).filter((id) => metaIds.has(String(id)));
+      used = payload ? pages.length > 0 || igIds.length > 0 : metaIds.size > 0;
+      if (used && payload && pages.length < (payload.pages || []).length) {
+        await pool.query('UPDATE oauth_tokens SET encrypted_payload = ? WHERE id = ? AND updated_at = ?', [encryptJson({ ...payload, pages, igIds }), row.id, row.updated_at]);
+      }
+    } else {
+      const ids = payload?.accountIds;
+      used = accounts.some((a) => a.platform === row.platform && (!ids?.length || ids.includes(a.id)));
+    }
+    if (!used) await pool.query('DELETE FROM oauth_tokens WHERE id = ? AND updated_at = ?', [row.id, row.updated_at]);
+  }
+}
+
+// Deletes an uploaded file once neither the media library nor any post needs it
+async function removeUnusedUpload(url) {
+  const name = /\/uploads\/(\d+-[0-9a-f]{12}\.(?:jpg|png|webp|gif))$/.exec(String(url || ''))?.[1];
+  if (!name) return;
+  const like = `%/uploads/${name}`;
+  const [[{ n }]] = await pool.query(
+    'SELECT (SELECT COUNT(*) FROM media_assets WHERE url LIKE ?) + (SELECT COUNT(*) FROM posts WHERE media_url LIKE ?) AS n',
+    [like, like]
+  );
+  if (Number(n) === 0) await fs.promises.rm(path.join(UPLOADS_DIR, name), { force: true });
+}
+
 // ================= SOCIAL ACCOUNTS CRUD =================
-app.post('/api/accounts', requireAuth, async (req, res) => {
+app.post('/api/accounts', requireAuth, can('channels'), async (req, res) => {
   try {
     const { platform = 'instagram', displayName = '', handle = '', followersCount = 0, autoPublish = true, webhookUrl = '', businessId = '' } = req.body || {};
     if (!VALID_PLATFORMS.includes(platform)) return res.status(400).json({ error: 'Invalid platform' });
+    if (!mayUsePlatforms(req.ws, [platform])) return platformDenied(res);
     const id = newId('acc_');
     const now = new Date().toISOString();
     let cleanHook = String(webhookUrl || '').trim().slice(0, 300);
@@ -1209,7 +1381,7 @@ app.post('/api/accounts', requireAuth, async (req, res) => {
     await pool.query(
       `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, webhook_url, oauth_connected, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, 0, 0, ?, ?, 0, ?, ?)`,
-      [id, req.user.uid, String(businessId || '').slice(0, 64), platform, String(handle).trim().slice(0, 80), String(displayName).trim().slice(0, 100), Math.max(0, Number(followersCount) || 0), autoPublish ? 1 : 0, cleanHook, now, now]
+      [id, req.ws.ownerId, businessFor(req.ws, businessId), platform, String(handle).trim().slice(0, 80), String(displayName).trim().slice(0, 100), Math.max(0, Number(followersCount) || 0), autoPublish ? 1 : 0, cleanHook, now, now]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -1218,49 +1390,65 @@ app.post('/api/accounts', requireAuth, async (req, res) => {
   }
 });
 
-app.patch('/api/accounts/:id', requireAuth, async (req, res) => {
+app.patch('/api/accounts/:id', requireAuth, can('channels'), async (req, res) => {
   const { status, autoPublish, webhookUrl } = req.body || {};
   const now = new Date().toISOString();
+  const mine = scope(req.ws);
+  const [rows] = await pool.query(`SELECT platform FROM social_accounts WHERE id = ? AND ${mine}`, [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Channel not found' });
+  if (!mayUsePlatforms(req.ws, [rows[0].platform])) return platformDenied(res);
   if (webhookUrl !== undefined) {
     const cleanHook = String(webhookUrl).trim().slice(0, 300);
     if (cleanHook && !parseWebhookUrl(cleanHook)) {
       return res.status(400).json({ error: 'Webhook URL must be a public HTTPS address' });
     }
-    await pool.query('UPDATE social_accounts SET webhook_url = ?, updated_at = ? WHERE id = ? AND owner_id = ?', [cleanHook, now, req.params.id, req.user.uid]);
+    await pool.query(`UPDATE social_accounts SET webhook_url = ?, updated_at = ? WHERE id = ? AND ${mine}`, [cleanHook, now, req.params.id]);
   }
   if (['connected', 'paused'].includes(status)) {
     // An expired OAuth channel only becomes active again by connecting it again
     const [result] = await pool.query(
-      `UPDATE social_accounts SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?
+      `UPDATE social_accounts SET status = ?, updated_at = ? WHERE id = ? AND ${mine}
        AND NOT (? = 'connected' AND status = 'reconnect_needed' AND oauth_connected = 1)`,
-      [status, now, req.params.id, req.user.uid, status]
+      [status, now, req.params.id, status]
     );
     if (!result.affectedRows) return res.status(409).json({ error: 'This channel must be connected again' });
   }
   if (typeof autoPublish === 'boolean') {
-    await pool.query('UPDATE social_accounts SET auto_publish = ?, updated_at = ? WHERE id = ? AND owner_id = ?', [autoPublish ? 1 : 0, now, req.params.id, req.user.uid]);
+    await pool.query(`UPDATE social_accounts SET auto_publish = ?, updated_at = ? WHERE id = ? AND ${mine}`, [autoPublish ? 1 : 0, now, req.params.id]);
   }
   res.json({ ok: true });
 });
 
-app.delete('/api/accounts/:id', requireAuth, async (req, res) => {
-  await pool.query('DELETE FROM social_accounts WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+app.delete('/api/accounts/:id', requireAuth, can('channels'), async (req, res) => {
+  const mine = scope(req.ws);
+  const [rows] = await pool.query(`SELECT platform FROM social_accounts WHERE id = ? AND ${mine}`, [req.params.id]);
+  if (rows.length && !mayUsePlatforms(req.ws, [rows[0].platform])) return platformDenied(res);
+  await pool.query(`DELETE FROM social_accounts WHERE id = ? AND ${mine}`, [req.params.id]);
+  await cleanUpAfterDelete(req.ws.ownerId);
   res.json({ ok: true });
 });
 
 // ================= POSTS CRUD =================
-app.post('/api/posts', requireAuth, async (req, res) => {
+// Editors prepare posts; scheduling and publishing need someone with the "publish" permission
+const EDITOR_STATUSES = ['draft', 'pending_approval'];
+const mayPublish = (ws) => ROLE_PERMISSIONS[ws.role].includes('publish');
+const needsApprover = (res) =>
+  res.status(403).json({ error: 'Your role can prepare posts and send them for approval only', code: 'workspace/needs-approver' });
+
+app.post('/api/posts', requireAuth, can('content'), async (req, res) => {
   try {
     const { title = '', content = '', platforms = [], status = 'draft', scheduledAt = null, mediaUrl = '', mediaType = 'none', hashtags = [], campaign = '', firstComment = '', businessId = '', channelIds } = req.body || {};
     const validPl = (Array.isArray(platforms) ? platforms : []).filter((p) => VALID_PLATFORMS.includes(p));
     if (!validPl.length) return res.status(400).json({ error: 'Select at least one platform' });
+    if (!mayUsePlatforms(req.ws, validPl)) return platformDenied(res);
     const id = newId('post_');
     const now = new Date().toISOString();
     const safeStatus = ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : 'draft';
+    if (safeStatus === 'scheduled' && !mayPublish(req.ws)) return needsApprover(res);
     await pool.query(
       `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_url, media_type, hashtags_json, campaign, first_comment, channel_ids_json, metrics_json, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).trim().slice(0, 160), String(content).trim().slice(0, 5000), JSON.stringify(validPl), safeStatus, toIsoDateOrNull(scheduledAt), String(mediaUrl || '').slice(0, 500), oneOf(mediaType, MEDIA_TYPES, 'none'), JSON.stringify(Array.isArray(hashtags) ? hashtags.slice(0, 30) : []), String(campaign || '').slice(0, 100), String(firstComment || '').slice(0, 1000), JSON.stringify(cleanChannelIds(channelIds)), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
+      [id, req.ws.ownerId, businessFor(req.ws, businessId), String(title).trim().slice(0, 160), String(content).trim().slice(0, 5000), JSON.stringify(validPl), safeStatus, toIsoDateOrNull(scheduledAt), String(mediaUrl || '').slice(0, 500), oneOf(mediaType, MEDIA_TYPES, 'none'), JSON.stringify(Array.isArray(hashtags) ? hashtags.slice(0, 30) : []), String(campaign || '').slice(0, 100), String(firstComment || '').slice(0, 1000), JSON.stringify(cleanChannelIds(channelIds)), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -1269,21 +1457,29 @@ app.post('/api/posts', requireAuth, async (req, res) => {
   }
 });
 
-app.patch('/api/posts/:id', requireAuth, async (req, res) => {
+app.patch('/api/posts/:id', requireAuth, can('content'), async (req, res) => {
   try {
     const { title, content, platforms, status, scheduledAt, mediaUrl, mediaType, hashtags, campaign, firstComment, approvalNote, channelIds } = req.body || {};
-    const [rows] = await pool.query('SELECT * FROM posts WHERE id = ? AND owner_id = ? LIMIT 1', [req.params.id, req.user.uid]);
+    const mine = scope(req.ws);
+    const [rows] = await pool.query(`SELECT * FROM posts WHERE id = ? AND ${mine} LIMIT 1`, [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Post not found' });
     const p = rows[0];
+    const validPl = Array.isArray(platforms) ? platforms.filter((x) => VALID_PLATFORMS.includes(x)) : safeJsonParse(p.platforms_json, []);
+    if (!mayUsePlatforms(req.ws, [...validPl, ...safeJsonParse(p.platforms_json, [])])) return platformDenied(res);
+    let nextStatus = ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : p.status;
+    if (!mayPublish(req.ws)) {
+      if (p.status === 'scheduled' || nextStatus === 'scheduled') return needsApprover(res);
+      if (!EDITOR_STATUSES.includes(nextStatus)) nextStatus = 'draft';
+    }
     const now = new Date().toISOString();
     const [updated] = await pool.query(
       `UPDATE posts SET title=?, content=?, platforms_json=?, status=?, scheduled_at=?, media_url=?, media_type=?, hashtags_json=?, campaign=?, first_comment=?, approval_note=?, channel_ids_json=?, updated_at=?
-       WHERE id=? AND owner_id=? AND status NOT IN ('publishing', 'published')`,
+       WHERE id=? AND ${mine} AND status=? AND status NOT IN ('publishing', 'published')`,
       [
         title !== undefined ? String(title).slice(0, 160) : p.title,
         content !== undefined ? String(content).slice(0, 5000) : p.content,
-        Array.isArray(platforms) ? JSON.stringify(platforms.filter((x) => VALID_PLATFORMS.includes(x))) : p.platforms_json,
-        status && ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : p.status,
+        JSON.stringify(validPl),
+        nextStatus,
         scheduledAt !== undefined ? toIsoDateOrNull(scheduledAt) : p.scheduled_at,
         mediaUrl !== undefined ? String(mediaUrl).slice(0, 500) : p.media_url,
         oneOf(mediaType, MEDIA_TYPES, p.media_type),
@@ -1294,7 +1490,7 @@ app.patch('/api/posts/:id', requireAuth, async (req, res) => {
         channelIds !== undefined ? JSON.stringify(cleanChannelIds(channelIds)) : p.channel_ids_json,
         now,
         req.params.id,
-        req.user.uid,
+        p.status,
       ]
     );
     if (!updated.affectedRows) {
@@ -1307,54 +1503,89 @@ app.patch('/api/posts/:id', requireAuth, async (req, res) => {
   }
 });
 
-app.delete('/api/posts/:id', requireAuth, async (req, res) => {
-  await pool.query('DELETE FROM posts WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+app.delete('/api/posts/:id', requireAuth, can('content'), async (req, res) => {
+  const mine = scope(req.ws);
+  const [rows] = await pool.query(`SELECT status, platforms_json, media_url FROM posts WHERE id = ? AND ${mine}`, [req.params.id]);
+  if (rows.length) {
+    if (!mayUsePlatforms(req.ws, safeJsonParse(rows[0].platforms_json, []))) return platformDenied(res);
+    if (!mayPublish(req.ws) && !EDITOR_STATUSES.includes(rows[0].status)) return needsApprover(res);
+    await pool.query(`DELETE FROM posts WHERE id = ? AND ${mine}`, [req.params.id]);
+    await cleanUpAfterDelete(req.ws.ownerId, [rows[0].media_url]);
+  }
   res.json({ ok: true });
 });
 
 // ================= INBOX CRUD =================
-app.post('/api/inbox', requireAuth, async (req, res) => {
+app.post('/api/inbox', requireAuth, can('content'), async (req, res) => {
   const { platform = 'instagram', type = 'comment', senderName = 'Customer', senderHandle = '@user', message = '', sentiment = 'neutral', businessId = '' } = req.body || {};
   const id = newId('inb_');
   const now = new Date().toISOString();
   await pool.query(
     `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
-    [id, req.user.uid, String(businessId || '').slice(0, 64), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), String(message).slice(0, 2000), oneOf(sentiment, INBOX_SENTIMENTS, 'neutral'), now]
+    [id, req.ws.ownerId, businessFor(req.ws, businessId), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), String(message).slice(0, 2000), oneOf(sentiment, INBOX_SENTIMENTS, 'neutral'), now]
   );
   res.status(201).json({ id });
 });
 
-app.patch('/api/inbox/:id', requireAuth, async (req, res) => {
+// A reply is only "sent" when the automation that delivered the message gave us a replyUrl and accepted it.
+// Otherwise the text is kept as a note and the app says so.
+app.patch('/api/inbox/:id', requireAuth, can('content'), async (req, res) => {
   const { replyText } = req.body || {};
   const status = oneOf(req.body?.status, INBOX_STATUSES, '');
-  const now = new Date().toISOString();
-  if (replyText !== undefined) {
-    await pool.query(
-      'UPDATE inbox_items SET reply_text = ?, replied_at = ?, status = ? WHERE id = ? AND owner_id = ?',
-      [String(replyText).slice(0, 2000), now, status || 'replied', req.params.id, req.user.uid]
-    );
-  } else if (status) {
-    await pool.query('UPDATE inbox_items SET status = ? WHERE id = ? AND owner_id = ?', [status, req.params.id, req.user.uid]);
+  const mine = scope(req.ws);
+  const [rows] = await pool.query(`SELECT * FROM inbox_items WHERE id = ? AND ${mine} LIMIT 1`, [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Message not found' });
+  const item = rows[0];
+  if (!mayUsePlatforms(req.ws, [item.platform])) return platformDenied(res);
+
+  if (replyText === undefined) {
+    if (status) await pool.query('UPDATE inbox_items SET status = ? WHERE id = ?', [status, item.id]);
+    return res.json({ ok: true });
   }
-  res.json({ ok: true });
+  const reply = String(replyText).trim().slice(0, 2000);
+  if (!reply) return res.status(400).json({ error: 'Reply text is required' });
+  let replyStatus = 'saved';
+  if (item.reply_url) {
+    try {
+      const accepted = await postWebhook(item.reply_url, {
+        event: 'novel_social.inbox.reply',
+        itemId: item.id,
+        messageId: item.external_id || '',
+        platform: item.platform,
+        type: item.type,
+        senderName: item.sender_name,
+        senderHandle: item.sender_handle,
+        message: item.message,
+        reply,
+      });
+      replyStatus = accepted ? 'sent' : 'failed';
+    } catch (err) {
+      console.error('Inbox reply failed:', item.id, err instanceof Error ? err.message : err);
+      replyStatus = 'failed';
+    }
+  }
+  await pool.query('UPDATE inbox_items SET reply_text = ?, replied_at = ?, reply_status = ?, status = ? WHERE id = ?', [
+    reply, new Date().toISOString(), replyStatus, replyStatus === 'sent' ? 'replied' : item.status, item.id,
+  ]);
+  res.json({ ok: true, replyStatus });
 });
 
 // ================= MEDIA CRUD & UPLOAD =================
-app.post('/api/media', requireAuth, async (req, res) => {
+app.post('/api/media', requireAuth, can('content'), async (req, res) => {
   const { title = 'Asset', url = '', type = 'image', folder = 'General', aspectRatio = '16:9', tags = [], businessId = '' } = req.body || {};
   const id = newId('med_');
   const now = new Date().toISOString();
   await pool.query(
     `INSERT INTO media_assets (id, owner_id, business_id, title, url, type, folder, aspect_ratio, tags_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).slice(0, 120), String(url).slice(0, 500), oneOf(type, ['image', 'video'], 'image'), String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
+    [id, req.ws.ownerId, businessFor(req.ws, businessId), String(title).slice(0, 120), String(url).slice(0, 500), oneOf(type, ['image', 'video'], 'image'), String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
   );
   res.status(201).json({ id });
 });
 
 const ALLOWED_MIME = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
-app.post('/api/media/upload', requireAuth, async (req, res) => {
+app.post('/api/media/upload', requireAuth, can('content'), async (req, res) => {
   try {
     const { dataUrl, title = 'Uploaded Asset', folder = 'Uploads', aspectRatio = '16:9', tags = [], businessId = '' } = req.body || {};
     const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
@@ -1370,7 +1601,7 @@ app.post('/api/media/upload', requireAuth, async (req, res) => {
     await pool.query(
       `INSERT INTO media_assets (id, owner_id, business_id, title, url, type, folder, aspect_ratio, tags_json, created_at)
        VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, ?)`,
-      [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).slice(0, 120), publicUrl, String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
+      [id, req.ws.ownerId, businessFor(req.ws, businessId), String(title).slice(0, 120), publicUrl, String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
     );
     res.status(201).json({ id, url: publicUrl });
   } catch (err) {
@@ -1379,31 +1610,88 @@ app.post('/api/media/upload', requireAuth, async (req, res) => {
   }
 });
 
-app.delete('/api/media/:id', requireAuth, async (req, res) => {
-  await pool.query('DELETE FROM media_assets WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
+app.delete('/api/media/:id', requireAuth, can('content'), async (req, res) => {
+  const mine = scope(req.ws);
+  const [rows] = await pool.query(`SELECT url FROM media_assets WHERE id = ? AND ${mine}`, [req.params.id]);
+  if (rows.length) {
+    await pool.query(`DELETE FROM media_assets WHERE id = ? AND ${mine}`, [req.params.id]);
+    await cleanUpAfterDelete(req.ws.ownerId, [rows[0].url]);
+  }
   res.json({ ok: true });
 });
 
 // ================= TEAM CRUD =================
-app.post('/api/team', requireAuth, async (req, res) => {
+// The app cannot send email, so the owner shares the invitation link. Only its hash is stored.
+const INVITE_TTL_MS = 7 * 24 * 3600_000;
+function createInvite(req) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  return {
+    hash: hashInvite(token),
+    expiresAt: new Date(Date.now() + INVITE_TTL_MS).toISOString(),
+    url: `${getAppBaseUrl(req)}/?invite=${token}`,
+  };
+}
+const hashInvite = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+
+app.post('/api/team', requireAuth, can('owner'), async (req, res) => {
   const { name = '', email = '', role = 'editor', assignedPlatforms = [], businessId = '' } = req.body || {};
+  const cleanEmail = String(email).trim().toLowerCase().slice(0, 160);
+  if (!String(name).trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'A name and a valid email are required' });
+  }
+  if (businessId) {
+    const [owned] = await pool.query('SELECT id FROM businesses WHERE id = ? AND owner_id = ?', [businessId, req.user.uid]);
+    if (!owned.length) return res.status(400).json({ error: 'Business not found' });
+  }
   const id = newId('tm_');
-  const now = new Date().toISOString();
+  const invite = createInvite(req);
   await pool.query(
-    `INSERT INTO team_members (id, owner_id, business_id, name, email, role, status, assigned_platforms_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'invited', ?, ?)`,
-    [id, req.user.uid, String(businessId || '').slice(0, 64), String(name).slice(0, 100), String(email).slice(0, 160), oneOf(role, TEAM_ROLES, 'editor'), JSON.stringify(Array.isArray(assignedPlatforms) ? assignedPlatforms : []), now]
+    `INSERT INTO team_members (id, owner_id, business_id, name, email, role, status, assigned_platforms_json, invite_hash, invite_expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'invited', ?, ?, ?, ?)`,
+    [id, req.user.uid, String(businessId || ''), String(name).trim().slice(0, 100), cleanEmail, oneOf(role, TEAM_ROLES, 'editor'), JSON.stringify((Array.isArray(assignedPlatforms) ? assignedPlatforms : []).filter((p) => VALID_PLATFORMS.includes(p))), invite.hash, invite.expiresAt, new Date().toISOString()]
   );
-  res.status(201).json({ id });
+  res.status(201).json({ id, inviteUrl: invite.url });
 });
 
-app.delete('/api/team/:id', requireAuth, async (req, res) => {
+// A new link replaces the previous one
+app.post('/api/team/:id/invite', requireAuth, can('owner'), async (req, res) => {
+  const invite = createInvite(req);
+  const [result] = await pool.query(
+    "UPDATE team_members SET invite_hash = ?, invite_expires_at = ? WHERE id = ? AND owner_id = ? AND status = 'invited'",
+    [invite.hash, invite.expiresAt, req.params.id, req.user.uid]
+  );
+  if (!result.affectedRows) return res.status(404).json({ error: 'No pending invitation for this member' });
+  res.json({ inviteUrl: invite.url });
+});
+
+app.post('/api/team/accept', requireAuth, async (req, res) => {
+  const hash = hashInvite(req.body?.token || '');
+  const [rows] = await pool.query("SELECT * FROM team_members WHERE invite_hash = ? AND status = 'invited' LIMIT 1", [hash]);
+  const invite = rows[0];
+  if (!invite || invite.invite_expires_at < new Date().toISOString()) {
+    return res.status(400).json({ error: 'This invitation is invalid or expired. Ask for a new link.', code: 'invite/invalid' });
+  }
+  if (invite.email.toLowerCase() !== req.user.email.toLowerCase()) {
+    return res.status(403).json({ error: 'This invitation is for another email address. Sign in with the invited email.', code: 'invite/other-email' });
+  }
+  if (invite.owner_id === req.user.uid) {
+    return res.status(400).json({ error: 'You already own this workspace', code: 'invite/own' });
+  }
+  const [result] = await pool.query(
+    "UPDATE team_members SET status = 'active', user_id = ?, invite_hash = NULL, invite_expires_at = NULL WHERE id = ? AND invite_hash = ? AND status = 'invited'",
+    [req.user.uid, invite.id, hash]
+  );
+  if (!result.affectedRows) return res.status(400).json({ error: 'This invitation was already used', code: 'invite/invalid' });
+  res.json({ workspaceId: invite.id, role: invite.role });
+});
+
+app.delete('/api/team/:id', requireAuth, can('owner'), async (req, res) => {
   await pool.query('DELETE FROM team_members WHERE id = ? AND owner_id = ?', [req.params.id, req.user.uid]);
   res.json({ ok: true });
 });
 
 // ================= SEED STARTER WORKSPACE =================
-app.post('/api/seed', requireAuth, async (req, res) => {
+app.post('/api/seed', requireAuth, can('owner'), async (req, res) => {
   try {
     const uid = req.user.uid;
     const [[existing]] = await pool.query('SELECT COUNT(*) AS cnt FROM businesses WHERE owner_id = ?', [uid]);
@@ -1469,7 +1757,7 @@ app.get('/api/integrations/status', requireAuth, (req, res) => {
       directPublish: DIRECT_PUBLISH_PLATFORMS.includes(pid),
       envVars: [cfg.envClientId, cfg.envClientSecret],
       callbackUrl: `${getAppBaseUrl(req)}/api/oauth/${pid}/callback`,
-      webhookEndpoint: `${getAppBaseUrl(req)}/api/webhooks/${pid}?token=${createWebhookToken(req.user.uid, pid)}`,
+      webhookEndpoint: `${getAppBaseUrl(req)}/api/webhooks/${pid}${req.ws.role === 'owner' ? `?token=${createWebhookToken(req.user.uid, pid)}` : ''}`,
     };
   });
   res.json({
@@ -1526,7 +1814,7 @@ async function saveOAuthAccount({ id, uid, businessId, platform, handle, name, f
   );
 }
 
-app.get('/api/oauth/:platform/start', requireAuth, (req, res) => {
+app.get('/api/oauth/:platform/start', requireAuth, can('owner'), (req, res) => {
   const platform = String(req.params.platform || '').toLowerCase();
   const businessId = String(req.query.businessId || '').trim();
   const client = req.query.client === 'android' ? 'android' : 'web';
@@ -1811,12 +2099,15 @@ app.post('/api/webhooks/:platform', async (req, res) => {
     }
     return res.status(401).json({ error: 'Invalid webhook token. Copy the webhook URL again from Channels.' });
   }
-  const { businessId, senderName, senderHandle, message, type } = req.body || {};
+  const { businessId, senderName, senderHandle, message, type, messageId, replyUrl } = req.body || {};
+  if (replyUrl && (String(replyUrl).length > 500 || !parseWebhookUrl(replyUrl))) {
+    return res.status(400).json({ error: 'replyUrl must be a public HTTPS address' });
+  }
   if (senderName && message) {
     await pool.query(
-      `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
-      [newId('inb_'), ownerId, String(businessId || '').slice(0, 64), platform, oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle || '@user').slice(0, 80), String(message).slice(0, 2000), /urgent|سعر|مشكلة|شكوى|price|help/i.test(String(message)) ? 'urgent' : 'neutral', new Date().toISOString()]
+      `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at, external_id, reply_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?)`,
+      [newId('inb_'), ownerId, String(businessId || '').slice(0, 64), platform, oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle || '@user').slice(0, 80), String(message).slice(0, 2000), /urgent|سعر|مشكلة|شكوى|price|help/i.test(String(message)) ? 'urgent' : 'neutral', new Date().toISOString(), String(messageId || '').slice(0, 190) || null, replyUrl ? String(replyUrl) : null]
     );
   }
   res.json({ ok: true });
@@ -1983,10 +2274,13 @@ async function deliverToChannel(account, post, { caption, hashtags, automatic })
 // Decides which channels a post goes to. Never guesses between several channels.
 async function resolveTargets(post) {
   const [rows] = await pool.query('SELECT * FROM social_accounts WHERE owner_id = ? ORDER BY created_at ASC', [post.owner_id]);
+  // Same rule as the app: anything without a business belongs to the first one
+  const first = await firstBusinessId(post.owner_id);
+  const sameBusiness = (a) => !first || (a.business_id || first) === (post.business_id || first);
   const chosen = safeJsonParse(post.channel_ids_json, null) || {};
   const targets = [];
   for (const platform of safeJsonParse(post.platforms_json, [])) {
-    const accounts = rows.filter((a) => a.platform === platform && (!post.business_id || !a.business_id || a.business_id === post.business_id));
+    const accounts = rows.filter((a) => a.platform === platform && sameBusiness(a));
     if (chosen[platform]?.length) {
       for (const id of chosen[platform]) {
         const account = accounts.find((a) => a.id === id);
@@ -2082,10 +2376,13 @@ async function publishClaimedPost(post, { automatic }) {
   return { ok: status === 'published', status, postId: post.id, results };
 }
 
-app.post('/api/posts/:id/publish', requireAuth, async (req, res) => {
+app.post('/api/posts/:id/publish', requireAuth, can('publish'), async (req, res) => {
+  const [visible] = await pool.query(`SELECT platforms_json FROM posts WHERE id = ? AND ${scope(req.ws)}`, [req.params.id]);
+  if (!visible.length) return res.status(404).json({ error: 'Post not found', code: 'post/not-found' });
+  if (!mayUsePlatforms(req.ws, safeJsonParse(visible[0].platforms_json, []))) return platformDenied(res);
   let post;
   try {
-    post = await claimPost(req.params.id, { ownerId: req.user.uid });
+    post = await claimPost(req.params.id, { ownerId: req.ws.ownerId });
   } catch (err) {
     if (!err.status) throw err;
     return res.status(err.status).json({ error: err.message, code: err.code });
@@ -2097,15 +2394,19 @@ app.post('/api/posts/:id/publish', requireAuth, async (req, res) => {
   res.status(result ? 200 : 202).json(result || { ok: false, status: 'publishing', postId: post.id, results: [] });
 });
 
+// Posts of a business that no longer exists must stay quiet (older versions left them behind)
+const HAS_BUSINESS = "(COALESCE(business_id, '') = '' OR EXISTS (SELECT 1 FROM businesses b WHERE b.id = posts.business_id))";
+
 async function runDueScheduledPosts(ownerUid = null) {
-  if (!dbReady) return [];
+  // During maintenance due posts wait, and go out when it ends
+  if (!dbReady || (await isUnderMaintenance())) return [];
   // Posts left behind by a restart: report them instead of silently publishing again
   await pool.query("UPDATE posts SET status = IF(publish_results_json LIKE '%\"ok\":true%', 'partial', 'failed') WHERE status = 'publishing' AND updated_at < ?", [new Date(Date.now() - STALE_PUBLISH_MS).toISOString()]);
 
   const nowIso = new Date().toISOString();
   const [rows] = ownerUid
-    ? await pool.query("SELECT id FROM posts WHERE status = 'scheduled' AND owner_id = ? AND scheduled_at IS NOT NULL AND scheduled_at <= ? LIMIT 50", [ownerUid, nowIso])
-    : await pool.query("SELECT id FROM posts WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= ? LIMIT 50", [nowIso]);
+    ? await pool.query("SELECT id FROM posts WHERE status = 'scheduled' AND owner_id = ? AND scheduled_at IS NOT NULL AND scheduled_at <= ? AND " + HAS_BUSINESS + ' LIMIT 50', [ownerUid, nowIso])
+    : await pool.query("SELECT id FROM posts WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= ? AND " + HAS_BUSINESS + ' LIMIT 50', [nowIso]);
   const publishedIds = [];
   for (const r of rows) {
     try {
@@ -2119,6 +2420,121 @@ async function runDueScheduledPosts(ownerUid = null) {
   }
   return publishedIds;
 }
+
+// ================= ANALYTICS =================
+const METRIC_KEYS = ['impressions', 'likes', 'comments', 'shares', 'clicks'];
+const METRICS_WINDOW_MS = 30 * 24 * 3600_000;
+
+const getGraph = (pathName, params) => callGraph(pathName, params, { method: 'GET' });
+
+// Insights need an extra permission. Without it the counts still work, so a refusal means "unknown", not zero.
+async function readInsights(id, metric, token) {
+  try {
+    const { data = [] } = await getGraph(`${id}/insights`, { metric, access_token: token });
+    return Object.fromEntries(data.map((m) => [m.name, Number(m.values?.[0]?.value ?? m.total_value?.value) || 0]));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPostMetrics(platform, id, token) {
+  if (platform === 'instagram') {
+    const [counts, insights] = await Promise.all([
+      getGraph(id, { fields: 'like_count,comments_count', access_token: token }),
+      readInsights(id, 'views,shares', token),
+    ]);
+    return { impressions: insights?.views ?? null, likes: counts.like_count || 0, comments: counts.comments_count || 0, shares: insights?.shares || 0, clicks: 0 };
+  }
+  // Only page posts ("page_post") have shares and post insights; a bare video id does not
+  const isPagePost = id.includes('_');
+  const [counts, views, clicks] = await Promise.all([
+    getGraph(id, { fields: `${isPagePost ? 'reactions' : 'likes'}.limit(0).summary(total_count),comments.limit(0).summary(total_count)${isPagePost ? ',shares' : ''}`, access_token: token }),
+    isPagePost ? readInsights(id, 'post_media_view', token) : null,
+    isPagePost ? readInsights(id, 'post_clicks', token) : null,
+  ]);
+  return {
+    impressions: views?.post_media_view ?? null,
+    likes: (counts.reactions || counts.likes)?.summary?.total_count || 0,
+    comments: counts.comments?.summary?.total_count || 0,
+    shares: counts.shares?.count || 0,
+    clicks: clicks?.post_clicks || 0,
+  };
+}
+
+// Reads the numbers of recent Facebook and Instagram posts that were published from here
+async function syncMetrics(ownerId = null, limit = 300) {
+  const summary = { updated: 0, failed: 0, viewsMissing: false };
+  if (!dbReady) return summary;
+  const since = new Date(Date.now() - METRICS_WINDOW_MS).toISOString();
+  const [posts] = await pool.query(
+    `SELECT id, owner_id, publish_results_json, metrics_json FROM posts
+     WHERE published_at >= ? AND publish_results_json LIKE '%meta-graph-live%' ${ownerId ? 'AND owner_id = ?' : ''}
+     ORDER BY published_at DESC LIMIT ?`,
+    ownerId ? [since, ownerId, limit] : [since, limit]
+  );
+  const [accounts] = await pool.query(
+    `SELECT * FROM social_accounts WHERE platform IN ('facebook', 'instagram') AND oauth_connected = 1 AND status <> 'reconnect_needed' ${ownerId ? 'AND owner_id = ?' : ''}`,
+    ownerId ? [ownerId] : []
+  );
+  const channels = new Map();
+  const totals = new Map();
+  await inBatches(accounts, async (account) => {
+    try {
+      const { id, token } = await findMetaCredentials(account);
+      channels.set(account.id, { account, token });
+      const { followers_count: followers } = await getGraph(id, { fields: 'followers_count', access_token: token });
+      if (Number.isFinite(followers)) await pool.query('UPDATE social_accounts SET followers_count = ? WHERE id = ?', [followers, account.id]);
+    } catch (err) {
+      console.error('Channel numbers failed:', account.id, err.code || err.message);
+    }
+  });
+
+  await inBatches(posts, async (post) => {
+    const stored = safeJsonParse(post.metrics_json, {});
+    const perChannel = { ...stored.channels };
+    let changed = false;
+    for (const result of safeJsonParse(post.publish_results_json, [])) {
+      const channel = channels.get(result.channel);
+      if (!result.ok || result.mode !== 'meta-graph-live' || channel?.account.owner_id !== post.owner_id) continue;
+      try {
+        const fresh = await fetchPostMetrics(result.platform, String(result.externalPostId), channel.token);
+        if (fresh.impressions === null) {
+          summary.viewsMissing = true;
+          fresh.impressions = perChannel[result.channel]?.impressions || 0;
+        }
+        perChannel[result.channel] = fresh;
+        changed = true;
+      } catch (err) {
+        summary.failed += 1;
+        console.error('Post numbers failed:', post.id, err.code || err.message);
+      }
+    }
+    for (const [id, m] of Object.entries(perChannel)) {
+      const t = totals.get(id) || { views: 0, interactions: 0 };
+      totals.set(id, { views: t.views + m.impressions, interactions: t.interactions + m.likes + m.comments + m.shares });
+    }
+    if (!changed) return;
+    const sum = Object.fromEntries(METRIC_KEYS.map((k) => [k, Object.values(perChannel).reduce((n, m) => n + (m[k] || 0), 0)]));
+    await pool.query('UPDATE posts SET metrics_json = ? WHERE id = ?', [JSON.stringify({ ...sum, channels: perChannel, syncedAt: new Date().toISOString() }), post.id]);
+    summary.updated += 1;
+  });
+
+  for (const [id, { views, interactions }] of totals) {
+    await pool.query('UPDATE social_accounts SET monthly_reach = ?, engagement_rate = ? WHERE id = ?', [views, views ? (interactions / views) * 100 : 0, id]);
+  }
+  return summary;
+}
+
+async function inBatches(items, work, size = 5) {
+  for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(work));
+}
+
+app.post('/api/analytics/sync', requireAuth, async (req, res) => {
+  if (isRateLimited(`metrics:${req.ws.ownerId}`, 5, 10 * 60_000)) {
+    return res.status(429).json({ error: 'The numbers were just refreshed. Try again in a few minutes.', code: 'analytics/too-soon' });
+  }
+  res.json(await syncMetrics(req.ws.ownerId));
+});
 
 // ================= TOKEN RENEWAL =================
 async function flagReconnect(row, payload) {
@@ -2363,6 +2779,9 @@ if (process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false') {
   const renew = () => renewExpiredTokens().catch((err) => console.error('Token renewal error:', err));
   setTimeout(renew, Number(process.env.TOKEN_RENEWAL_DELAY_MS || 60_000));
   setInterval(renew, 6 * 3600_000);
+  const sync = () => syncMetrics().catch((err) => console.error('Metrics sync error:', err));
+  setTimeout(sync, 5 * 60_000);
+  setInterval(sync, 6 * 3600_000);
 }
 
 const PORT = Number(process.env.PORT || 8080);

@@ -20,6 +20,7 @@ interface BusinessesViewProps {
     description?: string;
   }) => Promise<void>;
   onDeleteBusiness: (id: string) => Promise<void>;
+  mayManage: boolean;
 }
 
 const BRAND_SWATCHES = ['#D94E2A', '#0F766E', '#1D4ED8', '#B45309', '#BE185D', '#1E293B'];
@@ -34,6 +35,7 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
   onSelectBusiness,
   onCreateBusiness,
   onDeleteBusiness,
+  mayManage,
 }) => {
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState('');
@@ -80,13 +82,13 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
           <h1 className="page-title">{t.businesses.title}</h1>
           <p className="page-subtitle">{t.businesses.subtitle}</p>
         </div>
-        <button
+        {mayManage ? <button
           id="businesses-add-btn"
           className="btn btn-primary"
           onClick={() => setShowAdd(true)}
         >
           <Plus size={15} /> {t.businesses.addBusiness}
-        </button>
+        </button> : null}
       </div>
 
       <div className="grid-3">
@@ -188,7 +190,7 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
                 >
                   {isActive ? t.businesses.activeBadge : t.businesses.switchTo}
                 </button>
-                {businesses.length > 1 ? (
+                {mayManage && businesses.length > 1 ? (
                   <button
                     className="btn btn-danger-soft btn-sm"
                     onClick={() => onDeleteBusiness(biz.id)}

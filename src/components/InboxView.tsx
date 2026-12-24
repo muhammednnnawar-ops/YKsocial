@@ -13,7 +13,9 @@ interface InboxViewProps {
   t: TranslationBundle;
   lang: Language;
   items: InboxItem[];
-  onReply: (item: InboxItem, replyText: string) => Promise<void>;
+  mayReply: boolean;
+  /** Resolves to true once the reply is stored, whether or not it could be sent. */
+  onReply: (item: InboxItem, replyText: string) => Promise<boolean>;
   onArchive: (item: InboxItem) => Promise<void>;
   onSuggestReplies: (item: InboxItem) => Promise<string[]>;
   onCreateMessage: (payload: {
@@ -30,6 +32,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   t,
   lang,
   items,
+  mayReply,
   onReply,
   onArchive,
   onSuggestReplies,
@@ -65,13 +68,14 @@ export const InboxView: React.FC<InboxViewProps> = ({
     });
   }, [items, statusFilter, platformFilter, search]);
 
+  const isAr = lang === 'ar';
   const activeItem = filtered.find((i) => i.id === selectedId) || filtered[0] || null;
 
   const handleSendReply = async () => {
     if (!activeItem || !replyDraft.trim()) return;
     setSending(true);
     try {
-      await onReply(activeItem, replyDraft.trim());
+      if (!(await onReply(activeItem, replyDraft.trim()))) return;
       setReplyDraft('');
       setAiSuggestions([]);
     } finally {
@@ -116,9 +120,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
           <h1 className="page-title">{t.inbox.title}</h1>
           <p className="page-subtitle">{t.inbox.subtitle}</p>
         </div>
-        <button id="inbox-add-btn" className="btn btn-secondary" onClick={() => setShowAdd(true)}>
+        {mayReply ? <button id="inbox-add-btn" className="btn btn-secondary" onClick={() => setShowAdd(true)}>
           <MessageSquarePlus size={15} /> {t.inbox.addMessage}
-        </button>
+        </button> : null}
       </div>
 
       <div className="card card-pad" style={{ padding: '12px 16px' }}>
@@ -247,7 +251,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       </span>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  {mayReply ? <div style={{ display: 'flex', gap: 6 }}>
                     <button
                       id="inbox-ai-suggest-btn"
                       className="btn btn-secondary btn-sm"
@@ -263,7 +267,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     >
                       <Archive size={14} /> {t.actions.archive}
                     </button>
-                  </div>
+                  </div> : null}
                 </div>
 
                 <div
@@ -287,7 +291,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     style={{
                       padding: '14px 16px',
                       borderRadius: 12,
-                      background: 'var(--emerald-soft)',
+                      background: activeItem.replyStatus === 'sent' ? 'var(--emerald-soft)' : 'var(--amber-soft)',
                       fontSize: 14,
                       lineHeight: 1.6,
                       alignSelf: 'flex-end',
@@ -298,11 +302,18 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       Novel Social
                     </strong>
                     {activeItem.replyText}
+                    <div style={{ fontSize: 12, marginTop: 8, color: activeItem.replyStatus === 'sent' ? 'var(--emerald)' : 'var(--amber)' }}>
+                      {activeItem.replyStatus === 'sent'
+                        ? isAr ? 'اتبعت للعميل' : 'Sent to the customer'
+                        : activeItem.replyStatus === 'failed'
+                          ? isAr ? 'الإرسال فشل، الرد محفوظ هنا بس' : 'Sending failed. The reply is only saved here'
+                          : isAr ? 'محفوظ هنا بس، ما اتبعتش للعميل' : 'Saved here only, not sent to the customer'}
+                    </div>
                   </div>
                 ) : null}
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {mayReply ? <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div>
                   <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
                     {t.inbox.quickReplies}
@@ -343,10 +354,17 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     disabled={sending || !replyDraft.trim()}
                     onClick={handleSendReply}
                   >
-                    <Send size={15} /> {t.actions.reply}
+                    <Send size={15} /> {activeItem.canReply ? t.actions.reply : isAr ? 'حفظ الرد' : 'Save reply'}
                   </button>
                 </div>
-              </div>
+                {!activeItem.canReply ? (
+                  <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.6, color: 'var(--text-muted)' }}>
+                    {isAr
+                      ? 'الرسالة دي وصلت من غير رابط للرد، فالرد هيتحفظ هنا بس. ابعته للعميل من المنصة نفسها.'
+                      : 'This message came without a reply address, so the reply is only saved here. Send it to the customer on the platform itself.'}
+                  </p>
+                ) : null}
+              </div> : null}
             </>
           ) : (
             <div style={{ margin: 'auto', color: 'var(--text-muted)', fontSize: 14 }}>
