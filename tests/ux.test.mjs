@@ -193,6 +193,24 @@ test('without email the user is told, and an admin can create the link', async (
   assert.equal((await call('POST', `/api/admin/users/${admin.uid}/reset-link`, { token: admin.token })).json.code, 'admin/no-reset');
 });
 
+test('a demoted or suspended admin can no longer run the scheduler for everyone', async () => {
+  const boss = await signUp();
+  const other = await signUp();
+  await db.query("UPDATE users SET role = 'admin' WHERE id = ?", [boss.uid]);
+  const { token } = (await login(boss.email, PASSWORD)).json;
+  const { id } = (await call('POST', '/api/posts', { token: other.token, body: { title: 't', content: 'c', platforms: ['x'], status: 'scheduled', scheduledAt: new Date(Date.now() - 60_000).toISOString() } })).json;
+  const status = async () => (await db.query('SELECT status FROM posts WHERE id = ?', [id]))[0][0].status;
+
+  await db.query("UPDATE users SET role = 'user' WHERE id = ?", [boss.uid]);
+  assert.equal((await call('POST', '/api/cron/publish-due', { token })).status, 200);
+  assert.equal(await status(), 'scheduled', 'only their own posts');
+  await db.query("UPDATE users SET role = 'admin', status = 'suspended' WHERE id = ?", [boss.uid]);
+  assert.equal((await call('POST', '/api/cron/publish-due', { token })).status, 401);
+  await db.query("UPDATE users SET status = 'active' WHERE id = ?", [boss.uid]);
+  assert.equal((await call('POST', '/api/cron/publish-due', { token })).status, 200);
+  assert.notEqual(await status(), 'scheduled', 'an active admin still reaches every post');
+});
+
 test('ready-made text is bilingual when asked and never passes for AI', async () => {
   const { token } = await signUp();
   const write = (base, body) => call('POST', '/api/ai/generate', { base, token, body: { platforms: ['facebook'], ...body } }).then((r) => r.json);
