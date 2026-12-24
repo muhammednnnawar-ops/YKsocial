@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 270" role="img" aria-label="A post travels from draft to approval, scheduled, publishing and published" font-family="'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif">
+<style>
+.go{animation:go 12s ease-in-out infinite}@keyframes go{0%,13%{transform:translateX(0px)}20%,33%{transform:translateX(235px)}40%,53%{transform:translateX(470px)}60%,73%{transform:translateX(705px)}80%,93%{transform:translateX(940px)}96%{transform:translateX(940px);opacity:1}98%{transform:translateX(940px);opacity:0}99%{transform:translateX(0);opacity:0}100%{transform:translateX(0);opacity:1}}
+.hop{animation:hop .8s ease-in-out infinite}@keyframes hop{50%{transform:translateY(-9px)}}
+.belt{animation:belt 1s linear infinite}@keyframes belt{to{stroke-dashoffset:-24}}
+.s0{animation:s0 12s infinite;opacity:.45}@keyframes s0{0%,14%{opacity:1}18%,100%{opacity:.45}}
+.s1{animation:s1 12s infinite;opacity:.45}@keyframes s1{0%,18%{opacity:.45}20%,34%{opacity:1}38%,100%{opacity:.45}}
+.s2{animation:s2 12s infinite;opacity:.45}@keyframes s2{0%,38%{opacity:.45}40%,54%{opacity:1}58%,100%{opacity:.45}}
+.s3{animation:s3 12s infinite;opacity:.45}@keyframes s3{0%,58%{opacity:.45}60%,74%{opacity:1}78%,100%{opacity:.45}}
+.s4{animation:s4 12s infinite;opacity:.45}@keyframes s4{0%,78%{opacity:.45}80%,94%{opacity:1}98%,100%{opacity:.45}}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important } .s0,.s1,.s2,.s3,.s4 { opacity: 1 } }
+</style>
+<rect width="1200" height="270" rx="26" fill="#F6F3ED"/>
+<line class="belt" x1="50" y1="150" x2="1150" y2="150" stroke="#C9C3B6" stroke-width="6" stroke-dasharray="14 10" stroke-linecap="round"/>
+<g class="go"><g class="hop"><rect x="92" y="62" width="76" height="74" rx="14" fill="#fff" stroke="#111318" stroke-width="3"/><circle cx="117" cy="90" r="5" fill="#111318"/><circle cx="143" cy="90" r="5" fill="#111318"/><path d="M116 107q14 13 28 0" stroke="#D94E2A" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M112 136v9M148 136v9" stroke="#111318" stroke-width="5" stroke-linecap="round"/></g></g>
+<g class="s0" text-anchor="middle"><rect x="52" y="172" width="156" height="40" rx="20" fill="#64748B"/><text x="130" y="198" fill="#fff" font-size="19" font-weight="700">Draft</text><text x="130" y="240" fill="#4A5160" font-size="17" font-style="italic">"I have potential"</text></g>
+<g class="s1" text-anchor="middle"><rect x="287" y="172" width="156" height="40" rx="20" fill="#B45309"/><text x="365" y="198" fill="#fff" font-size="19" font-weight="700">Approval</text><text x="365" y="240" fill="#4A5160" font-size="17" font-style="italic">"Judge me gently"</text></g>
+<g class="s2" text-anchor="middle"><rect x="522" y="172" width="156" height="40" rx="20" fill="#7C3AED"/><text x="600" y="198" fill="#fff" font-size="19" font-weight="700">Scheduled</text><text x="600" y="240" fill="#4A5160" font-size="17" font-style="italic">"Wake me at 9"</text></g>
+<g class="s3" text-anchor="middle"><rect x="757" y="172" width="156" height="40" rx="20" fill="#D94E2A"/><text x="835" y="198" fill="#fff" font-size="19" font-weight="700">Publishing</text><text x="835" y="240" fill="#4A5160" font-size="17" font-style="italic">"AAAAAAAA"</text></g>
+<g class="s4" text-anchor="middle"><rect x="992" y="172" width="156" height="40" rx="20" fill="#0F766E"/><text x="1070" y="198" fill="#fff" font-size="19" font-weight="700">Published</text><text x="1070" y="240" fill="#4A5160" font-size="17" font-style="italic">"I live here now"</text></g>
+</svg>
