@@ -8,7 +8,7 @@
     "build": "vite build",
     "start": "node server.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/security.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/security.test.mjs tests/publishing.test.mjs",
     "android:sync": "npm run build && npx cap sync android",
     "android:open": "npx cap open android"
   },

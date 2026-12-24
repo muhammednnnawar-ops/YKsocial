@@ -22,6 +22,7 @@ import {
   type SocialAccount,
   type SocialPost,
 } from '../types/social';
+import { buildCaption, canDeliver, parseHashtags } from '../lib/publishing';
 import { PlatformBadge, PlatformIcon } from './PlatformBadge';
 
 interface ComposerViewProps {
@@ -46,6 +47,7 @@ interface ComposerViewProps {
       hashtags: string[];
       campaign?: string;
       firstComment?: string;
+      channelIds: SocialPost['channelIds'];
     },
     publishImmediately: boolean
   ) => Promise<void>;
@@ -82,12 +84,12 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   onSavePost,
   onGenerateAI,
 }) => {
-  const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>([
-    'instagram',
-    'facebook',
-    'tiktok',
-  ]);
-  const [previewPlatform, setPreviewPlatform] = useState<PlatformId>('instagram');
+  const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>(() => {
+    const ready = PLATFORM_LIST.map((p) => p.id).filter((id) => accounts.some((a) => a.platform === id && canDeliver(a)));
+    return ready.length ? ready : ['instagram', 'facebook', 'tiktok'];
+  });
+  const [chosenChannels, setChosenChannels] = useState<NonNullable<SocialPost['channelIds']>>({});
+  const [previewPlatform, setPreviewPlatform] = useState<PlatformId>(selectedPlatforms[0]);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [hashtagsText, setHashtagsText] = useState('#NovelSocial #تسويق_رقمي');
@@ -111,6 +113,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       setContent(editingPost.content);
       setSelectedPlatforms(editingPost.platforms.length ? editingPost.platforms : ['instagram']);
       setPreviewPlatform(editingPost.platforms[0] || 'instagram');
+      setChosenChannels(editingPost.channelIds || {});
       setHashtagsText((editingPost.hashtags || []).join(' '));
       setCampaign(editingPost.campaign || '');
       setFirstComment(editingPost.firstComment || '');
@@ -145,11 +148,30 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     });
   };
 
-  const fullCaptionPreview = [content.trim(), hashtagsText.trim()].filter(Boolean).join('\n\n');
+  const hashtags = parseHashtags(hashtagsText);
+  const fullCaptionPreview = buildCaption(content, hashtags);
 
   const violations = selectedPlatforms.filter(
-    (pid) => content.length > PLATFORMS[pid].charLimit
+    (pid) => fullCaptionPreview.length > PLATFORMS[pid].charLimit
   );
+
+  // Channels the user ticked and that still exist
+  const chosenFor = (pid: PlatformId) =>
+    (chosenChannels[pid] || []).filter((id) => accounts.some((a) => a.id === id && a.platform === pid));
+
+  const needsChoice = selectedPlatforms.filter(
+    (pid) => !chosenFor(pid).length && accounts.filter((a) => a.platform === pid && canDeliver(a)).length > 1
+  );
+
+  const toggleChannel = (pid: PlatformId, id: string) => {
+    const current = chosenFor(pid);
+    setChosenChannels({
+      ...chosenChannels,
+      [pid]: current.includes(id) ? current.filter((c) => c !== id) : [...current, id],
+    });
+  };
+
+  const awaitingApproval = editingPost?.status === 'pending_approval';
 
   const handleGenerate = async () => {
     if (!aiTopic.trim()) return;
@@ -185,19 +207,17 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       setValidationError(t.composer.validationNeedContent);
       return;
     }
-    if (violations.length > 0 && publishImmediately) {
+    if (needsChoice.length > 0 && targetStatus !== 'draft') {
+      const names = needsChoice.map((p) => PLATFORMS[p].shortLabel).join(', ');
+      setValidationError(lang === 'ar' ? `اختار القناة اللي هتنشر عليها: ${names}` : `Choose which channel to publish to: ${names}`);
+      return;
+    }
+    if (violations.length > 0 && targetStatus !== 'draft') {
       setValidationError(
         `${t.composer.charLimitExceeded} (${violations.map((v) => PLATFORMS[v].nameEn).join(', ')})`
       );
       return;
     }
-
-    const hashtags = hashtagsText
-      .split(/[\s,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 30)
-      .map((h) => (h.startsWith('#') ? h : `#${h}`));
 
     setSaving(true);
     try {
@@ -212,11 +232,12 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
             targetStatus === 'scheduled' || targetStatus === 'pending_approval'
               ? new Date(scheduleInput).toISOString()
               : undefined,
-          mediaUrl: mediaUrl.trim() || undefined,
+          mediaUrl: mediaUrl.trim(),
           mediaType: mediaUrl.trim() ? (mediaType === 'none' ? 'image' : mediaType) : 'none',
           hashtags,
-          campaign: campaign.trim().slice(0, 100) || undefined,
-          firstComment: firstComment.trim().slice(0, 1000) || undefined,
+          campaign: campaign.trim().slice(0, 100),
+          firstComment: firstComment.trim().slice(0, 1000),
+          channelIds: Object.fromEntries(selectedPlatforms.map((pid) => [pid, chosenFor(pid)])),
         },
         publishImmediately
       );
@@ -236,7 +257,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     setScheduleInput(toLocalDateTimeInput(new Date(Date.now() + hoursFromNow * 3600 * 1000).toISOString()));
   };
 
-  const activeAccount = accounts.find((a) => a.platform === previewPlatform);
+  const activeAccount = accounts.find((a) => a.id === chosenFor(previewPlatform)[0]) || accounts.find((a) => a.platform === previewPlatform);
 
   return (
     <>
@@ -251,12 +272,6 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           </button>
         ) : null}
       </div>
-
-      {validationError ? (
-        <div role="alert" className="banner banner-warning">
-          <strong style={{ fontSize: 13.5 }}>{validationError}</strong>
-        </div>
-      ) : null}
 
       <div className="grid-composer">
         {/* Left: Composer Controls */}
@@ -338,6 +353,43 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   );
                 })}
               </div>
+              {selectedPlatforms.map((pid) => {
+                const channels = accounts.filter((a) => a.platform === pid);
+                if (channels.length > 1) {
+                  return (
+                    <div key={pid} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8 }}>
+                      <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                        {lang === 'ar' ? `قنوات ${PLATFORMS[pid].nameAr}:` : `${PLATFORMS[pid].nameEn} channels:`}
+                      </span>
+                      {channels.map((acc) => {
+                        const picked = chosenFor(pid).includes(acc.id);
+                        return (
+                          <button
+                            key={acc.id}
+                            type="button"
+                            className={`chip chip-btn ${picked ? 'selected' : ''}`}
+                            aria-pressed={picked}
+                            disabled={!picked && !canDeliver(acc)}
+                            onClick={() => toggleChannel(pid, acc.id)}
+                          >
+                            <span>{acc.displayName}</span>
+                            {picked ? <Check size={12} /> : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+                if (channels.some(canDeliver)) return null;
+                return (
+                  <div key={pid} style={{ fontSize: 12.5, color: 'var(--amber)', marginTop: 6 }}>
+                    {PLATFORMS[pid].shortLabel}:{' '}
+                    {channels.length
+                      ? lang === 'ar' ? 'القناة مش جاهزة للنشر، راجعها في صفحة القنوات' : 'the channel is not ready to publish. Check the Channels page'
+                      : lang === 'ar' ? 'مفيش قناة مربوطة، المنشور مش هيتنشر هنا' : 'no channel is linked, so the post will not be published here'}
+                  </div>
+                );
+              })}
             </div>
 
             <div className="grid-2">
@@ -387,13 +439,13 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 {selectedPlatforms.map((pid) => {
                   const limit = PLATFORMS[pid].charLimit;
-                  const exceeded = content.length > limit;
+                  const exceeded = fullCaptionPreview.length > limit;
                   return (
                     <span
                       key={pid}
                       className={`status-pill ${exceeded ? 'status-failed' : 'status-connected'}`}
                     >
-                      {PLATFORMS[pid].shortLabel}: {content.length}/{limit}
+                      {PLATFORMS[pid].shortLabel}: {fullCaptionPreview.length}/{limit}
                     </span>
                   );
                 })}
@@ -530,6 +582,12 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               </div>
             </div>
 
+            {validationError ? (
+              <div role="alert" className="banner banner-warning">
+                <strong style={{ fontSize: 13.5 }}>{validationError}</strong>
+              </div>
+            ) : null}
+
             {/* Action Bar */}
             <div
               style={{
@@ -543,7 +601,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               <button
                 id="composer-publish-now-btn"
                 className="btn btn-primary"
-                disabled={saving}
+                disabled={saving || awaitingApproval}
+                title={awaitingApproval ? (lang === 'ar' ? 'المنشور بانتظار الموافقة' : 'This post is waiting for approval') : undefined}
                 onClick={() => handleSubmit('published', true)}
               >
                 <Send size={15} />
@@ -552,7 +611,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               <button
                 id="composer-schedule-btn"
                 className="btn btn-emerald"
-                disabled={saving}
+                disabled={saving || awaitingApproval}
+                title={awaitingApproval ? (lang === 'ar' ? 'المنشور بانتظار الموافقة' : 'This post is waiting for approval') : undefined}
                 onClick={() => handleSubmit('scheduled', false)}
               >
                 <Calendar size={15} />
