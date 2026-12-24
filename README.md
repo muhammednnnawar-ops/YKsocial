@@ -10,85 +10,89 @@
 
 **Write once. Publish everywhere. Keep your copy-paste fingers for emergencies.**
 
-[What is it?](#-what-is-it) · [Features](#-features) · [Run it](#-run-it-locally) · [Deploy](#-deploy) · [How it works](#-how-it-works) · [FAQ](#-faq) · [بالعربي](#-بالعربي)
+[What is it?](#what-is-it) · [Features](#features) · [Run it](#run-it-locally) · [Deploy](#deploy) · [How it works](#how-it-works) · [FAQ](#faq) · [بالعربي](#بالعربي)
 
 </div>
 
 ---
 
-## 🤔 What is it?
+## What is it?
 
 You have one great idea. You also have seven social platforms, each convinced it is the only one.
 
 **Novel Social** is a studio for running all of them from one place: write, preview, approve, schedule, publish, and see exactly what happened. It speaks Arabic (right to left) and English (the other way), and runs on the web and on Android.
 
 <details>
-<summary><b>🎮 Pick your character</b> (click, this README has gameplay)</summary>
+<summary><b>Pick your character</b> (click, this README has gameplay)</summary>
 
 <br>
 
 <details>
-<summary>🧑‍💼 The agency with 14 clients and 1 laptop</summary>
+<summary>The agency with 14 clients and 1 laptop</summary>
 
 > Give each client a **business workspace** with its own channels, calendar, inbox and media. Posting the bakery's croissants on the dentist's page is now much harder.
 
 </details>
 
 <details>
-<summary>🌙 The 3 a.m. genius</summary>
+<summary>The 3 a.m. genius</summary>
 
 > Write it now, **schedule it** for 9 a.m., go to sleep. The server checks for due posts every 60 seconds and does not need coffee.
 
 </details>
 
 <details>
-<summary>🕵️ The boss who wants to see it first</summary>
+<summary>The boss who wants to see it first</summary>
 
 > Send posts for **approval**. Nothing goes out until someone says yes, and "I thought you approved it" leaves the company vocabulary.
 
 </details>
 
 <details>
-<summary>🧑‍💻 The developer who scrolled past all of this</summary>
+<summary>The developer who scrolled past all of this</summary>
 
-> Respect. [Your section is here](#-run-it-locally).
-
-</details>
+> Respect. [Your section is here](#run-it-locally).
 
 </details>
 
-## ✨ Features
+</details>
 
-| | What you get | What it saves you from |
-|---|---|---|
-| ✍️ | **Composer** with live previews and per-platform character limits | Discovering X's 280-character limit the traditional way |
-| 🎯 | **Channel picker** for every page and account | The wrong page. We do not talk about the wrong page |
-| 📅 | **Calendar and scheduler** | Alarms named "POST THE THING" |
-| 🚦 | **A result for every channel**, with the reason when one fails | "It said published!" (it was not published) |
-| 🔁 | **Safe retry** that only repeats failed channels | Posting the same offer three times with growing confidence |
-| ✅ | **Approval queue** | Typos with an audience |
-| 📥 | **Inbox** for messages collected through webhooks | Eleven open tabs |
-| 🖼️ | **Media library** with uploads | `final_v2_FINAL_real.png` |
-| 🤖 | **AI writing help** with Gemini | The blinking cursor of doom |
+## Features
+
+| What you get | What it saves you from |
+|---|---|
+| **Composer** with live previews and per-platform character limits | Discovering X's 280-character limit the traditional way |
+| **Channel picker** for every page and account | The wrong page. We do not talk about the wrong page |
+| **Calendar and scheduler** | Alarms named "POST THE THING" |
+| **A result for every channel**, with the reason when one fails | "It said published!" (it was not published) |
+| **Safe retry** that only repeats failed channels | Posting the same offer three times with growing confidence |
+| **Approval queue** | Typos with an audience |
+| **Inbox** for messages collected through webhooks | Eleven open tabs |
+| **Media library** with uploads | `final_v2_FINAL_real.png` |
+| **AI writing help** with Gemini | The blinking cursor of doom |
 
 ### Who publishes how?
 
-| Platform | Publishing | Mood |
-|---|---|---|
-| Facebook | Direct, through the Meta Graph API | Remembers your birthday |
-| Instagram | Direct (business accounts, image or video required) | "No picture, no entry" |
-| TikTok, X, LinkedIn, YouTube, Snapchat | Through your webhook (Make, Zapier, n8n) | Prefers to be contacted via an assistant |
+| | Platform | Publishing | Mood |
+|:-:|---|---|---|
+| <img src="docs/readme/icons/facebook.svg" alt="" width="28" height="28"> | **Facebook** | Direct, through the Meta Graph API | Remembers your birthday |
+| <img src="docs/readme/icons/instagram.svg" alt="" width="28" height="28"> | **Instagram** | Direct (business accounts, image or video required) | "No picture, no entry" |
+| <img src="docs/readme/icons/tiktok.svg" alt="" width="28" height="28"> | **TikTok** | Through your webhook (Make, Zapier, n8n) | Already dancing |
+| <img src="docs/readme/icons/x.svg" alt="" width="28" height="28"> | **X** | Through your webhook (Make, Zapier, n8n) | Has 280 characters and opinions |
+| <img src="docs/readme/icons/linkedin.svg" alt="" width="28" height="28"> | **LinkedIn** | Through your webhook (Make, Zapier, n8n) | Thrilled to announce this row |
+| <img src="docs/readme/icons/youtube.svg" alt="" width="28" height="28"> | **YouTube** | Through your webhook (Make, Zapier, n8n) | Asks you to like and subscribe |
+| <img src="docs/readme/icons/snapchat.svg" alt="" width="28" height="28"> | **Snapchat** | Through your webhook (Make, Zapier, n8n) | This joke disappears in 10 seconds |
 
 > [!NOTE]
 > You can link accounts on those five platforms with OAuth, but publishing to them needs a webhook URL on the channel. The app tells you so too.
 
-## 🎢 The life of a post
+## The life of a post
 
 <img src="docs/readme/life-of-a-post.svg" alt="A post travels from draft to approval, scheduled, publishing and published" width="100%">
 
 Some posts reach only part of their channels. They become **Partly published**, show you which channel said no and why, and wait for you to press publish again.
 
-## 🚀 Run it locally
+## Run it locally
 
 **You need:** Node.js 22, MySQL, and about as much patience as it takes to boil an egg.
 
@@ -106,7 +110,7 @@ Open **http://localhost:8080** and create an account. On an empty database, **th
 The tables create themselves. You are welcome.
 
 <details>
-<summary><b>🔑 What goes in <code>.env</code>?</b></summary>
+<summary><b>What goes in <code>.env</code>?</b></summary>
 
 <br>
 
@@ -126,7 +130,7 @@ The full list is in [`.env.example`](.env.example).
 </details>
 
 <details>
-<summary><b>🐬 MySQL 8.4 refuses to connect?</b></summary>
+<summary><b>MySQL 8.4 refuses to connect?</b></summary>
 
 <br>
 
@@ -135,7 +139,7 @@ It is not you. With its default sign-in method, MySQL 8.4 can reject the connect
 </details>
 
 <details>
-<summary><b>🧪 Running the tests</b></summary>
+<summary><b>Running the tests</b></summary>
 
 <br>
 
@@ -148,14 +152,14 @@ npm run typecheck
 
 </details>
 
-## 📱 Android
+## Android
 
 Download the APK from [Releases](https://github.com/muhammednnnawar-ops/novel-social/releases/tag/latest-apk), allow installing from this source, done. The app offers new versions by itself, politely.
 
 Running your own server? Set its address under **Channels** in the app.
 
 <details>
-<summary><b>🔨 Build it yourself</b></summary>
+<summary><b>Build it yourself</b></summary>
 
 <br>
 
@@ -168,13 +172,13 @@ The second command opens Android Studio, which is an excellent moment to boil th
 
 </details>
 
-## 🌍 Deploy
+## Deploy
 
 > [!WARNING]
 > **Every push to `main` goes straight to the live website** and builds a new APK. `main` is not a place for experiments, feelings, or "just checking something". Use a branch.
 
 <details>
-<summary><b>☁️ cPanel hosting</b> (how the live site runs)</summary>
+<summary><b>cPanel hosting</b> (how the live site runs)</summary>
 
 <br>
 
@@ -185,7 +189,7 @@ The server's `.env` and `uploads/` are never touched by a deploy.
 </details>
 
 <details>
-<summary><b>🐧 Your own Ubuntu server</b></summary>
+<summary><b>Your own Ubuntu server</b></summary>
 
 <br>
 
@@ -203,7 +207,7 @@ pm2 restart yksocial --update-env
 
 </details>
 
-## 🧠 How it works
+## How it works
 
 ```mermaid
 flowchart LR
@@ -218,7 +222,7 @@ flowchart LR
 ```
 
 <details>
-<summary><b>🗺️ Where things live</b></summary>
+<summary><b>Where things live</b></summary>
 
 <br>
 
@@ -238,7 +242,7 @@ novel-social/
 
 </details>
 
-## 🙋 FAQ
+## FAQ
 
 <details>
 <summary><b>Will it make me go viral?</b></summary>
@@ -268,7 +272,7 @@ novel-social/
 
 </details>
 
-## 🇪🇬 بالعربي
+## بالعربي
 
 <details>
 <summary><b>اضغط هنا، الكلام بيمشي من اليمين</b></summary>
