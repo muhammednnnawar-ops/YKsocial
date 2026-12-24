@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import fs from 'node:fs';
+import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -8,10 +11,10 @@ import mysql from 'mysql2/promise';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Load local .env file on HostArmada / VPS without overriding existing env vars
+const ENV_FILE = process.env.ENV_FILE || path.join(__dirname, '.env');
 function loadDotEnv() {
-  const envPath = path.join(__dirname, '.env');
-  if (!fs.existsSync(envPath)) return;
-  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  if (!fs.existsSync(ENV_FILE)) return;
+  const lines = fs.readFileSync(ENV_FILE, 'utf8').split(/\r?\n/);
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
@@ -22,12 +25,22 @@ function loadDotEnv() {
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
     }
-    if (process.env[key] === undefined) {
+    if (val && !process.env[key]) {
       process.env[key] = val;
     }
   }
 }
 loadDotEnv();
+
+// Without a secret, anyone could forge sessions. If none is configured, create one and keep it in .env.
+if (!process.env.JWT_SECRET && !process.env.TOKEN_ENCRYPTION_KEY) {
+  const secret = () => crypto.randomBytes(32).toString('hex');
+  fs.appendFileSync(ENV_FILE, `\nJWT_SECRET=${secret()}\nTOKEN_ENCRYPTION_KEY=${secret()}\n`, { mode: 0o600 });
+  // Read it back: if several workers start together, they all use the first entry written.
+  loadDotEnv();
+  if (!process.env.JWT_SECRET || !process.env.TOKEN_ENCRYPTION_KEY) throw new Error('Could not create server secrets.');
+  console.warn(`No server secrets were configured, so new ones were saved to ${ENV_FILE}. Everyone must sign in again.`);
+}
 
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -241,7 +254,34 @@ initDatabase();
 
 // Express App & CORS
 const app = express();
-app.use(express.json({ limit: '12mb' }));
+// One reverse proxy (nginx / LiteSpeed) sits in front of the app and appends the client IP.
+app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 1));
+
+// Express 4 ignores rejected promises, which would crash the process. Forward them to the error handler.
+for (const method of ['get', 'post', 'put', 'patch', 'delete']) {
+  const register = app[method].bind(app);
+  app[method] = (route, ...handlers) =>
+    register(
+      route,
+      ...handlers.map((handler) => (req, res, next) => {
+        try {
+          Promise.resolve(handler(req, res, next)).catch(next);
+        } catch (err) {
+          next(err);
+        }
+      })
+    );
+}
+
+app.use(
+  express.json({
+    limit: '12mb',
+    verify: (req, _res, buf) => {
+      // The raw body is needed to check Meta webhook signatures
+      if (req.url.startsWith('/api/webhooks/')) req.rawBody = Buffer.from(buf);
+    },
+  })
+);
 app.use(express.urlencoded({ extended: false }));
 
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
@@ -270,6 +310,11 @@ app.use((req, res, next) => {
 
 // Helpers
 const VALID_PLATFORMS = ['facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'youtube', 'snapchat'];
+const MEDIA_TYPES = ['none', 'image', 'video', 'carousel'];
+const INBOX_TYPES = ['comment', 'dm', 'mention', 'review'];
+const INBOX_SENTIMENTS = ['positive', 'neutral', 'urgent'];
+const INBOX_STATUSES = ['unread', 'replied', 'archived'];
+const TEAM_ROLES = ['admin', 'editor', 'approver', 'analyst'];
 const PLATFORM_LIMITS = {
   facebook: 63206,
   instagram: 2200,
@@ -344,9 +389,124 @@ function safeJsonParse(str, fallback) {
   }
 }
 
-function getEncryptionKey() {
-  const seed = process.env.TOKEN_ENCRYPTION_KEY || process.env.JWT_SECRET || 'novel-social-dev-key';
+function oneOf(value, allowed, fallback) {
+  return allowed.includes(value) ? value : fallback;
+}
+
+function toIsoDateOrNull(value) {
+  if (!value) return null;
+  const date = new Date(String(value));
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a ?? ''));
+  const right = Buffer.from(String(b ?? ''));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+// In-memory rate limiting (per process)
+const rateBuckets = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of rateBuckets) if (bucket.resetAt <= now) rateBuckets.delete(key);
+}, 60_000).unref();
+
+function isRateLimited(key, limit, windowMs) {
+  const now = Date.now();
+  let bucket = rateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 0, resetAt: now + windowMs };
+    rateBuckets.set(key, bucket);
+  }
+  bucket.count += 1;
+  return bucket.count > limit;
+}
+
+// Empty when the proxy does not report the client, so visitors never share one bucket.
+function getClientIp(req) {
+  const ip = req.ip || '';
+  return ip === '::1' || /^(::ffff:)?127\./.test(ip) ? '' : ip;
+}
+
+const AUTH_WINDOW_MS = 15 * 60_000;
+function tooManyAttempts(res) {
+  return res.status(429).json({ error: 'Too many attempts. Please try again later.', code: 'auth/too-many-requests' });
+}
+
+// Outgoing user-supplied webhooks must never reach the server's own network
+// (separate lists: BlockList treats every IPv4 address as part of ::ffff:0:0/96)
+const blockedIpv4 = new net.BlockList();
+const blockedIpv6 = new net.BlockList();
+for (const [address, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) blockedIpv4.addSubnet(address, prefix, 'ipv4');
+for (const [address, prefix] of [
+  ['::', 96], ['::ffff:0:0', 96], ['64:ff9b::', 96], ['2001::', 32], ['2002::', 16],
+  ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
+]) blockedIpv6.addSubnet(address, prefix, 'ipv6');
+
+function isBlockedAddress(address) {
+  const family = net.isIP(address);
+  if (family === 4) return blockedIpv4.check(address, 'ipv4');
+  return family !== 6 || blockedIpv6.check(address, 'ipv6');
+}
+
+function parseWebhookUrl(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:') return null;
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    if (net.isIP(host) && isBlockedAddress(host)) return null;
+    if (/(^|\.)localhost\.?$/i.test(host)) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+// Checks the address actually used for the connection, so DNS tricks cannot bypass it
+function publicOnlyLookup(hostname, options, callback) {
+  dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
+    if (err) return callback(err);
+    if (!addresses.length || addresses.some((a) => isBlockedAddress(a.address))) {
+      return callback(new Error('Webhook host resolves to a blocked address'));
+    }
+    if (options.all) return callback(null, addresses);
+    callback(null, addresses[0].address, addresses[0].family);
+  });
+}
+
+function postWebhook(rawUrl, payload, timeoutMs = 7000) {
+  return new Promise((resolve, reject) => {
+    const url = parseWebhookUrl(rawUrl);
+    if (!url) return reject(new Error('Webhook URL is not allowed'));
+    const body = JSON.stringify(payload);
+    const request = https.request(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+        lookup: publicOnlyLookup,
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode >= 200 && response.statusCode < 300);
+      }
+    );
+    request.on('error', reject);
+    request.end(body);
+  });
+}
+
+function deriveKey(seed) {
   return crypto.createHash('sha256').update(seed).digest();
+}
+
+function getEncryptionKey() {
+  return deriveKey(process.env.TOKEN_ENCRYPTION_KEY || process.env.JWT_SECRET);
 }
 
 function encryptJson(obj) {
@@ -357,15 +517,70 @@ function encryptJson(obj) {
   return Buffer.concat([iv, tag, enc]).toString('base64url');
 }
 
-function decryptJson(b64) {
+function decryptJson(b64, key = getEncryptionKey()) {
   const normalized = String(b64 || '').replace(/-/g, '+').replace(/_/g, '/');
   const rawBuf = Buffer.from(normalized, 'base64');
   const iv = rawBuf.subarray(0, 12);
   const tag = rawBuf.subarray(12, 28);
   const enc = rawBuf.subarray(28);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
   return JSON.parse(Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8'));
+}
+
+// Channel tokens saved before the server had its own encryption key must stay readable.
+// Only for rows from our database: never use the old keys for anything a visitor sends.
+function decryptStoredToken(payload) {
+  const olderSeeds = [process.env.JWT_SECRET, 'novel-social-dev-key'].filter(Boolean);
+  for (const key of [getEncryptionKey(), ...olderSeeds.map(deriveKey)]) {
+    try {
+      return decryptJson(payload, key);
+    } catch {
+      // try the next key
+    }
+  }
+  throw new Error('Stored channel token cannot be decrypted; the channel must be connected again');
+}
+
+// Short-lived encrypted tickets used across OAuth redirects
+const OAUTH_STATE_TTL_MS = 10 * 60_000;
+const OAUTH_TICKET_TTL_MS = 2 * 60_000;
+const usedTickets = new Map();
+
+function sealTicket(kind, data) {
+  return encryptJson({ ...data, kind, ts: Date.now(), jti: crypto.randomBytes(12).toString('hex') });
+}
+
+function openTicket(raw, kind, ttlMs) {
+  try {
+    const ticket = decryptJson(raw);
+    const age = Date.now() - ticket?.ts;
+    return ticket?.kind === kind && age >= 0 && age <= ttlMs ? ticket : null;
+  } catch {
+    return null;
+  }
+}
+
+function consumeTicket(ticket) {
+  const now = Date.now();
+  for (const [jti, expiresAt] of usedTickets) if (expiresAt <= now) usedTickets.delete(jti);
+  if (usedTickets.has(ticket.jti)) return false;
+  usedTickets.set(ticket.jti, now + OAUTH_STATE_TTL_MS);
+  return true;
+}
+
+// Per-user webhook credentials: the token identifies the workspace, so callers cannot pick another one
+function webhookSignature(uid, platform) {
+  return crypto.createHmac('sha256', getEncryptionKey()).update(`webhook:${platform}:${uid}`).digest('base64url');
+}
+
+function createWebhookToken(uid, platform) {
+  return `${uid}.${webhookSignature(uid, platform)}`;
+}
+
+function verifyWebhookToken(token, platform) {
+  const [uid, signature] = String(token || '').split('.');
+  return uid && signature && safeEqual(signature, webhookSignature(uid, platform)) ? uid : null;
 }
 
 // Password hashing (Node built-in scrypt)
@@ -386,7 +601,7 @@ function verifyPassword(password, stored) {
 
 // Lightweight HMAC-SHA256 JWT
 function getJwtSecret() {
-  return process.env.JWT_SECRET || process.env.TOKEN_ENCRYPTION_KEY || 'novel-social-jwt-secret';
+  return process.env.JWT_SECRET || process.env.TOKEN_ENCRYPTION_KEY;
 }
 
 function signJwt(payload, expiresInSec = 60 * 60 * 24 * 30) {
@@ -402,10 +617,9 @@ function verifyJwt(token) {
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
   const expected = crypto.createHmac('sha256', getJwtSecret()).update(`${header}.${body}`).digest('base64url');
-  if (sig.length !== expected.length) return null;
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
-  const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-  if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
+  if (!safeEqual(sig, expected)) return null;
+  const payload = safeJsonParse(Buffer.from(body, 'base64url').toString('utf8'), null);
+  if (!payload?.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
   return payload;
 }
 
@@ -519,13 +733,14 @@ app.post('/api/auth/register', async (req, res) => {
     if (cleanPass.length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters', code: 'auth/weak-password' });
     }
+    const ip = getClientIp(req);
+    if (ip && isRateLimited(`register:${ip}`, 20, AUTH_WINDOW_MS)) return tooManyAttempts(res);
 
     const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
     const regOpen = !settingsRows.length || Boolean(settingsRows[0].registration_open);
-    const adminEmails = getAdminEmails();
     const [[countRow]] = await pool.query('SELECT COUNT(*) AS cnt FROM users');
-    const isFirstUser = Number(countRow?.cnt || 0) === 0;
-    const isAdminUser = isFirstUser || adminEmails.includes(cleanEmail);
+    // Only the very first account becomes admin here: this form does not prove who owns the email.
+    const isAdminUser = Number(countRow?.cnt || 0) === 0;
 
     if (!regOpen && !isAdminUser) {
       return res.status(403).json({ error: 'Registration is currently closed by administrator.' });
@@ -534,6 +749,10 @@ app.post('/api/auth/register', async (req, res) => {
     const [existing] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [cleanEmail]);
     if (existing.length) {
       return res.status(409).json({ error: 'Email already registered', code: 'auth/email-already-in-use' });
+    }
+    // Admin emails must sign in with Google, and fb_<id> addresses are placeholders for Facebook accounts
+    if (!isAdminUser && (getAdminEmails().includes(cleanEmail) || /^fb_\d+@novelallin\.com$/.test(cleanEmail))) {
+      return res.status(403).json({ error: 'This email must be used with Google or Facebook sign-in.', code: 'auth/email-reserved' });
     }
 
     const uid = newId('usr_');
@@ -572,6 +791,15 @@ app.post('/api/auth/login', async (req, res) => {
     const cleanEmail = String(email).trim().toLowerCase();
     const cleanPass = String(password);
 
+    const ip = getClientIp(req);
+    const attemptKey = `login:${cleanEmail.slice(0, 190)}:${ip}`;
+    const limited = [
+      isRateLimited(attemptKey, 10, AUTH_WINDOW_MS),
+      isRateLimited(`login:${cleanEmail.slice(0, 190)}`, 100, AUTH_WINDOW_MS),
+      ip ? isRateLimited(`login-ip:${ip}`, 100, AUTH_WINDOW_MS) : false,
+    ].some(Boolean);
+    if (limited) return tooManyAttempts(res);
+
     const [rows] = await pool.query('SELECT * FROM users WHERE email = ? LIMIT 1', [cleanEmail]);
     if (!rows.length || !verifyPassword(cleanPass, rows[0].password_hash)) {
       return res.status(401).json({ error: 'Incorrect email or password', code: 'auth/invalid-credential' });
@@ -581,6 +809,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(403).json({ error: 'Account is suspended' });
     }
 
+    rateBuckets.delete(attemptKey);
     const now = new Date().toISOString();
     await pool.query('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, row.id]);
     row.last_seen_at = now;
@@ -611,17 +840,17 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
   });
 });
 
-// Public Auth Providers Discovery (Google, Facebook, Apple)
+// Public Auth Providers Discovery (Google, Facebook)
 app.get('/api/auth/providers', (_req, res) => {
   res.json({
     email: true,
     google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     facebook: Boolean(process.env.META_APP_ID && process.env.META_APP_SECRET),
-    apple: Boolean(process.env.APPLE_CLIENT_ID),
   });
 });
 
-async function findOrCreateOAuthUser({ email, displayName }) {
+// emailVerified: the provider confirmed that this person owns the address
+async function findOrCreateOAuthUser({ email, displayName, emailVerified = false }) {
   if (!dbReady) await initDatabase();
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanEmail) throw new Error('Email not provided by OAuth provider');
@@ -633,14 +862,13 @@ async function findOrCreateOAuthUser({ email, displayName }) {
     if (row.status === 'suspended') throw new Error('Account is suspended');
     await pool.query('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, row.id]);
     row.last_seen_at = now;
-    const user = serializeUser(row);
-    return { user, token: signJwt({ uid: user.uid, email: user.email, role: user.role }) };
+    return serializeUser(row);
   }
 
   const [settingsRows] = await pool.query('SELECT * FROM app_settings WHERE id = ? LIMIT 1', ['global']);
   const regOpen = !settingsRows.length || Boolean(settingsRows[0].registration_open);
   const [[countRow]] = await pool.query('SELECT COUNT(*) AS cnt FROM users');
-  const isAdminUser = Number(countRow?.cnt || 0) === 0 || getAdminEmails().includes(cleanEmail);
+  const isAdminUser = Number(countRow?.cnt || 0) === 0 || (emailVerified && getAdminEmails().includes(cleanEmail));
   if (!regOpen && !isAdminUser) throw new Error('Registration is closed');
 
   const uid = newId('usr_');
@@ -654,9 +882,43 @@ async function findOrCreateOAuthUser({ email, displayName }) {
     [uid, cleanEmail, randomPassHash, cleanName, role, now, now]
   );
 
-  const user = { uid, email: cleanEmail, displayName: cleanName, role, status: 'active', plan: 'free', createdAt: now, lastSeenAt: now };
-  return { user, token: signJwt({ uid, email: cleanEmail, role }) };
+  return { uid, email: cleanEmail, displayName: cleanName, role, status: 'active', plan: 'free', createdAt: now, lastSeenAt: now };
 }
+
+// Social sign-in: the browser that started the flow keeps a verifier. The callback only returns a
+// short-lived code, which is useless without that verifier, and never the session token itself.
+function startSocialLogin(req, provider) {
+  const client = req.query.client === 'android' ? 'android' : 'web';
+  const verifier = crypto.randomBytes(24).toString('base64url');
+  return { verifier, state: sealTicket('login-state', { provider, client, verifier }) };
+}
+
+function readSocialLoginState(req, provider) {
+  const state = openTicket(req.query.state, 'login-state', OAUTH_STATE_TTL_MS);
+  const valid = state?.provider === provider ? state : null;
+  const base = valid?.client === 'android' ? 'novelsocial://auth' : '/';
+  return {
+    state: valid,
+    failUrl: `${base}?auth_error=${provider}`,
+    successUrl: (user) =>
+      `${base}?${new URLSearchParams({
+        auth_code: sealTicket('login-code', { uid: user.uid, verifier: valid.verifier }),
+        auth_provider: provider,
+      })}`,
+  };
+}
+
+app.post('/api/auth/oauth/exchange', async (req, res) => {
+  const ticket = openTicket(req.body?.code, 'login-code', OAUTH_TICKET_TTL_MS);
+  if (!ticket || !safeEqual(ticket.verifier, req.body?.verifier) || !consumeTicket(ticket)) {
+    return res.status(400).json({ error: 'Sign-in link is invalid or expired. Please try again.', code: 'auth/invalid-code' });
+  }
+  const [rows] = await pool.query('SELECT * FROM users WHERE id = ? LIMIT 1', [ticket.uid]);
+  if (!rows.length) return res.status(401).json({ error: 'Account not found' });
+  const user = serializeUser(rows[0]);
+  if (user.status === 'suspended') return res.status(403).json({ error: 'Account is suspended' });
+  res.json({ token: signJwt({ uid: user.uid, email: user.email, role: user.role }), user });
+});
 
 // 1) Google OAuth 2.0 Sign-In
 app.get('/api/auth/oauth/google/start', (req, res) => {
@@ -664,9 +926,8 @@ app.get('/api/auth/oauth/google/start', (req, res) => {
   if (!clientId || !process.env.GOOGLE_CLIENT_SECRET) {
     return res.status(501).json({ error: 'Google Login is not configured yet (add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env).' });
   }
-  const client = req.query.client === 'android' ? 'android' : 'web';
+  const { state, verifier } = startSocialLogin(req, 'google');
   const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/google/callback`;
-  const state = encodeURIComponent(encryptJson({ provider: 'google', client, ts: Date.now() }));
   const url = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
@@ -675,23 +936,14 @@ app.get('/api/auth/oauth/google/start', (req, res) => {
     prompt: 'select_account',
     state,
   }).toString()}`;
-  res.json({ authorizationUrl: url });
+  res.json({ authorizationUrl: url, verifier });
 });
 
 app.get('/api/auth/oauth/google/callback', async (req, res) => {
-  let isAndroid = false;
-  try {
-    if (req.query.state) {
-      const parsedState = decryptJson(decodeURIComponent(String(req.query.state)));
-      isAndroid = parsedState?.client === 'android';
-    }
-  } catch {
-    // ignore invalid state
-  }
-  const failUrl = isAndroid ? 'novelsocial://auth?auth_error=google' : '/?auth_error=google';
+  const { state, failUrl, successUrl } = readSocialLoginState(req, 'google');
   try {
     const code = String(req.query.code || '');
-    if (!code) return res.redirect(failUrl);
+    if (!state || !code) return res.redirect(failUrl);
     const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/google/callback`;
     const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
@@ -710,11 +962,9 @@ app.get('/api/auth/oauth/google/callback', async (req, res) => {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
     const profile = await profileResp.json().catch(() => ({}));
-    const { token } = await findOrCreateOAuthUser({ email: profile.email, displayName: profile.name });
-    const target = isAndroid
-      ? `novelsocial://auth?auth_token=${encodeURIComponent(token)}&auth_provider=google`
-      : `/?auth_token=${encodeURIComponent(token)}&auth_provider=google`;
-    res.redirect(target);
+    if (!profile.email || profile.verified_email !== true) return res.redirect(failUrl);
+    const user = await findOrCreateOAuthUser({ email: profile.email, displayName: profile.name, emailVerified: true });
+    res.redirect(successUrl(user));
   } catch (err) {
     console.error('Google OAuth login error:', err);
     res.redirect(failUrl);
@@ -727,9 +977,8 @@ app.get('/api/auth/oauth/facebook/start', (req, res) => {
   if (!clientId || !process.env.META_APP_SECRET) {
     return res.status(501).json({ error: 'Facebook Login is not configured yet (add META_APP_ID and META_APP_SECRET in .env).' });
   }
-  const client = req.query.client === 'android' ? 'android' : 'web';
+  const { state, verifier } = startSocialLogin(req, 'facebook');
   const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/facebook/callback`;
-  const state = encodeURIComponent(encryptJson({ provider: 'facebook', client, ts: Date.now() }));
   const url = `https://www.facebook.com/v21.0/dialog/oauth?${new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
@@ -737,23 +986,14 @@ app.get('/api/auth/oauth/facebook/start', (req, res) => {
     scope: 'public_profile,pages_show_list',
     state,
   }).toString()}`;
-  res.json({ authorizationUrl: url });
+  res.json({ authorizationUrl: url, verifier });
 });
 
 app.get('/api/auth/oauth/facebook/callback', async (req, res) => {
-  let isAndroid = false;
-  try {
-    if (req.query.state) {
-      const parsedState = decryptJson(decodeURIComponent(String(req.query.state)));
-      isAndroid = parsedState?.client === 'android';
-    }
-  } catch {
-    // ignore invalid state
-  }
-  const failUrl = isAndroid ? 'novelsocial://auth?auth_error=facebook' : '/?auth_error=facebook';
+  const { state, failUrl, successUrl } = readSocialLoginState(req, 'facebook');
   try {
     const code = String(req.query.code || '');
-    if (!code) return res.redirect(failUrl);
+    if (!state || !code) return res.redirect(failUrl);
     const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/facebook/callback`;
     const tokenUrl = `https://graph.facebook.com/v21.0/oauth/access_token?${new URLSearchParams({
       client_id: process.env.META_APP_ID || '',
@@ -769,52 +1009,11 @@ app.get('/api/auth/oauth/facebook/callback', async (req, res) => {
     );
     const me = await meResp.json().catch(() => ({}));
     const email = me.email || (me.id ? `fb_${me.id}@novelallin.com` : '');
-    const { token } = await findOrCreateOAuthUser({ email, displayName: me.name || 'Facebook User' });
-    const target = isAndroid
-      ? `novelsocial://auth?auth_token=${encodeURIComponent(token)}&auth_provider=facebook`
-      : `/?auth_token=${encodeURIComponent(token)}&auth_provider=facebook`;
-    res.redirect(target);
+    const user = await findOrCreateOAuthUser({ email, displayName: me.name || 'Facebook User' });
+    res.redirect(successUrl(user));
   } catch (err) {
     console.error('Facebook OAuth login error:', err);
     res.redirect(failUrl);
-  }
-});
-
-// 3) Apple Sign-In (OAuth 2.0 form_post)
-app.get('/api/auth/oauth/apple/start', (req, res) => {
-  const clientId = process.env.APPLE_CLIENT_ID;
-  if (!clientId) {
-    return res.status(501).json({ error: 'Apple Sign-In is not configured yet (add APPLE_CLIENT_ID in .env).' });
-  }
-  const redirectUri = `${getAppBaseUrl(req)}/api/auth/oauth/apple/callback`;
-  const state = encodeURIComponent(encryptJson({ provider: 'apple', ts: Date.now() }));
-  const url = `https://appleid.apple.com/auth/authorize?${new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: redirectUri,
-    response_type: 'code id_token',
-    response_mode: 'form_post',
-    scope: 'name email',
-    state,
-  }).toString()}`;
-  res.json({ authorizationUrl: url });
-});
-
-app.post('/api/auth/oauth/apple/callback', async (req, res) => {
-  try {
-    const idToken = String(req.body?.id_token || '');
-    const parts = idToken.split('.');
-    if (parts.length !== 3) return res.redirect('/?auth_error=apple');
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-    const userJson = req.body?.user ? safeJsonParse(String(req.body.user), null) : null;
-    const fullName = userJson?.name
-      ? `${userJson.name.firstName || ''} ${userJson.name.lastName || ''}`.trim()
-      : '';
-    const email = payload.email || (payload.sub ? `apple_${String(payload.sub).slice(0, 12)}@privaterelay.appleid.com` : '');
-    const { token } = await findOrCreateOAuthUser({ email, displayName: fullName || 'Apple User' });
-    res.redirect(`/?auth_token=${encodeURIComponent(token)}&auth_provider=apple`);
-  } catch (err) {
-    console.error('Apple OAuth login error:', err);
-    res.redirect('/?auth_error=apple');
   }
 });
 
@@ -980,6 +1179,9 @@ app.post('/api/accounts', requireAuth, async (req, res) => {
     const now = new Date().toISOString();
     let cleanHook = String(webhookUrl || '').trim().slice(0, 300);
     if (cleanHook && !/^https?:\/\//i.test(cleanHook)) cleanHook = `https://${cleanHook}`;
+    if (cleanHook && !parseWebhookUrl(cleanHook)) {
+      return res.status(400).json({ error: 'Webhook URL must be a public HTTPS address' });
+    }
     await pool.query(
       `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, webhook_url, oauth_connected, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 'connected', ?, 0, 0, ?, ?, 0, ?, ?)`,
@@ -1021,7 +1223,7 @@ app.post('/api/posts', requireAuth, async (req, res) => {
     await pool.query(
       `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_url, media_type, hashtags_json, campaign, first_comment, metrics_json, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).trim().slice(0, 160), String(content).trim().slice(0, 5000), JSON.stringify(validPl), safeStatus, scheduledAt || null, String(mediaUrl || '').slice(0, 500), mediaType || 'none', JSON.stringify(Array.isArray(hashtags) ? hashtags.slice(0, 30) : []), String(campaign || '').slice(0, 100), String(firstComment || '').slice(0, 1000), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
+      [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).trim().slice(0, 160), String(content).trim().slice(0, 5000), JSON.stringify(validPl), safeStatus, toIsoDateOrNull(scheduledAt), String(mediaUrl || '').slice(0, 500), oneOf(mediaType, MEDIA_TYPES, 'none'), JSON.stringify(Array.isArray(hashtags) ? hashtags.slice(0, 30) : []), String(campaign || '').slice(0, 100), String(firstComment || '').slice(0, 1000), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
     );
     res.status(201).json({ id });
   } catch (err) {
@@ -1044,9 +1246,9 @@ app.patch('/api/posts/:id', requireAuth, async (req, res) => {
         content !== undefined ? String(content).slice(0, 5000) : p.content,
         Array.isArray(platforms) ? JSON.stringify(platforms.filter((x) => VALID_PLATFORMS.includes(x))) : p.platforms_json,
         status && ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : p.status,
-        scheduledAt !== undefined ? scheduledAt : p.scheduled_at,
+        scheduledAt !== undefined ? toIsoDateOrNull(scheduledAt) : p.scheduled_at,
         mediaUrl !== undefined ? String(mediaUrl).slice(0, 500) : p.media_url,
-        mediaType !== undefined ? mediaType : p.media_type,
+        oneOf(mediaType, MEDIA_TYPES, p.media_type),
         Array.isArray(hashtags) ? JSON.stringify(hashtags.slice(0, 30)) : p.hashtags_json,
         campaign !== undefined ? String(campaign).slice(0, 100) : p.campaign,
         firstComment !== undefined ? String(firstComment).slice(0, 1000) : p.first_comment,
@@ -1076,13 +1278,14 @@ app.post('/api/inbox', requireAuth, async (req, res) => {
   await pool.query(
     `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
-    [id, req.user.uid, String(businessId || '').slice(0, 64), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', type, String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), String(message).slice(0, 2000), sentiment, now]
+    [id, req.user.uid, String(businessId || '').slice(0, 64), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), String(message).slice(0, 2000), oneOf(sentiment, INBOX_SENTIMENTS, 'neutral'), now]
   );
   res.status(201).json({ id });
 });
 
 app.patch('/api/inbox/:id', requireAuth, async (req, res) => {
-  const { status, replyText } = req.body || {};
+  const { replyText } = req.body || {};
+  const status = oneOf(req.body?.status, INBOX_STATUSES, '');
   const now = new Date().toISOString();
   if (replyText !== undefined) {
     await pool.query(
@@ -1103,7 +1306,7 @@ app.post('/api/media', requireAuth, async (req, res) => {
   await pool.query(
     `INSERT INTO media_assets (id, owner_id, business_id, title, url, type, folder, aspect_ratio, tags_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).slice(0, 120), String(url).slice(0, 500), type, String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
+    [id, req.user.uid, String(businessId || '').slice(0, 64), String(title).slice(0, 120), String(url).slice(0, 500), oneOf(type, ['image', 'video'], 'image'), String(folder).slice(0, 60), String(aspectRatio).slice(0, 20), JSON.stringify(Array.isArray(tags) ? tags.slice(0, 15) : []), now]
   );
   res.status(201).json({ id });
 });
@@ -1147,7 +1350,7 @@ app.post('/api/team', requireAuth, async (req, res) => {
   await pool.query(
     `INSERT INTO team_members (id, owner_id, business_id, name, email, role, status, assigned_platforms_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, 'invited', ?, ?)`,
-    [id, req.user.uid, String(businessId || '').slice(0, 64), String(name).slice(0, 100), String(email).slice(0, 160), role, JSON.stringify(Array.isArray(assignedPlatforms) ? assignedPlatforms : []), now]
+    [id, req.user.uid, String(businessId || '').slice(0, 64), String(name).slice(0, 100), String(email).slice(0, 160), oneOf(role, TEAM_ROLES, 'editor'), JSON.stringify(Array.isArray(assignedPlatforms) ? assignedPlatforms : []), now]
   );
   res.status(201).json({ id });
 });
@@ -1223,7 +1426,7 @@ app.get('/api/integrations/status', requireAuth, (req, res) => {
       oauthConfigured: Boolean(process.env[cfg.envClientId] && process.env[cfg.envClientSecret]),
       envVars: [cfg.envClientId, cfg.envClientSecret],
       callbackUrl: `${getAppBaseUrl(req)}/api/oauth/${pid}/callback`,
-      webhookEndpoint: `${getAppBaseUrl(req)}/api/webhooks/${pid}`,
+      webhookEndpoint: `${getAppBaseUrl(req)}/api/webhooks/${pid}?token=${createWebhookToken(req.user.uid, pid)}`,
     };
   });
   res.json({
@@ -1247,14 +1450,7 @@ app.get('/api/oauth/:platform/start', requireAuth, (req, res) => {
       envVars: [cfg.envClientId, cfg.envClientSecret],
     });
   }
-  const state = encryptJson({
-    uid: req.user.uid,
-    businessId,
-    platform,
-    client,
-    nonce: crypto.randomBytes(8).toString('hex'),
-    ts: Date.now(),
-  });
+  const state = sealTicket('channel-state', { uid: req.user.uid, businessId, platform, client });
   const redirectUri = `${getAppBaseUrl(req)}/api/oauth/${platform}/callback`;
   const params = new URLSearchParams({ response_type: 'code', redirect_uri: redirectUri, state });
   if ((platform === 'facebook' || platform === 'instagram') && process.env.META_LOGIN_CONFIG_ID) {
@@ -1274,44 +1470,43 @@ app.get('/api/oauth/:platform/start', requireAuth, (req, res) => {
   res.json({ authorizationUrl: `${cfg.authUrl}?${params.toString()}`, callbackUrl: redirectUri });
 });
 
-app.get('/api/oauth/:platform/callback', async (req, res) => {
+// The provider returns here without our session, so nothing is saved yet. The code is handed back to the
+// app, which must finish the connection as the same signed-in user who started it.
+app.get('/api/oauth/:platform/callback', (req, res) => {
   const platform = String(req.params.platform || '').toLowerCase();
   const code = String(req.query.code || '');
-  const stateRaw = String(req.query.state || '');
-  const cfg = OAUTH_PROVIDERS[platform];
-
-  let parsedState = null;
-  try {
-    if (stateRaw) parsedState = decryptJson(decodeURIComponent(stateRaw));
-  } catch {
-    try {
-      if (stateRaw) parsedState = decryptJson(stateRaw);
-    } catch {
-      parsedState = null;
-    }
-  }
-  const isAndroid = parsedState?.client === 'android';
-  const buildReturnUrl = (paramsObj) => {
-    const qs = new URLSearchParams(paramsObj).toString();
-    return isAndroid ? `novelsocial://oauth?${qs}` : `/?${qs}`;
-  };
+  const opened = openTicket(req.query.state, 'channel-state', OAUTH_STATE_TTL_MS);
+  const state = opened?.platform === platform ? opened : null;
+  const goBack = (params) =>
+    res.redirect(`${state?.client === 'android' ? 'novelsocial://oauth' : '/'}?${new URLSearchParams({ ...params, platform })}`);
 
   if (req.query.error) {
     const reason = String(req.query.error_description || req.query.error_message || req.query.error).slice(0, 180);
-    return res.redirect(buildReturnUrl({ oauth: 'error', platform, reason }));
+    return goBack({ oauth: 'error', reason });
   }
-
-  if (!cfg || !code || !parsedState?.uid) {
-    return res.redirect(buildReturnUrl({ oauth: 'error', platform, reason: 'missing_code_or_state' }));
+  if (!OAUTH_PROVIDERS[platform] || !code || !state) {
+    return goBack({ oauth: 'error', reason: 'missing_code_or_state' });
   }
+  goBack({
+    oauth: 'pending',
+    ticket: sealTicket('channel-ticket', { uid: state.uid, businessId: state.businessId, platform, code }),
+  });
+});
 
+app.post('/api/oauth/complete', requireAuth, async (req, res) => {
+  const state = openTicket(req.body?.ticket, 'channel-ticket', OAUTH_TICKET_TTL_MS);
+  if (!state) return res.status(400).json({ error: 'Connection link is invalid or expired. Please try again.' });
+  if (state.uid !== req.user.uid) {
+    return res.status(403).json({ error: 'This connection was started by a different account.' });
+  }
+  if (!consumeTicket(state)) return res.status(400).json({ error: 'This connection link was already used.' });
+
+  const { platform, code } = state;
+  const cfg = OAUTH_PROVIDERS[platform];
   try {
-    const state = parsedState;
     const clientId = process.env[cfg.envClientId];
     const clientSecret = process.env[cfg.envClientSecret];
-    if (!clientId || !clientSecret) {
-      return res.redirect(buildReturnUrl({ oauth: 'error', platform, reason: 'missing_server_keys' }));
-    }
+    if (!clientId || !clientSecret) return res.status(501).json({ error: 'missing_server_keys' });
 
     const redirectUri = `${getAppBaseUrl(req)}/api/oauth/${platform}/callback`;
     let tokenResp;
@@ -1344,7 +1539,7 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
     if (!tokenResp.ok || tokenData.error) {
       const reason = String(tokenData?.error?.message || tokenData?.error_description || tokenData?.error || 'token_exchange_failed').slice(0, 180);
       console.error(`OAuth token exchange failed (${platform}):`, reason);
-      return res.redirect(buildReturnUrl({ oauth: 'error', platform, reason }));
+      return res.status(502).json({ error: reason });
     }
 
     const now = new Date().toISOString();
@@ -1485,10 +1680,10 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
       [newId('log_'), state.uid, state.businessId || '', `Connected OAuth 2.0 for ${platform} (${importedCount} accounts)`, JSON.stringify([platform]), now]
     );
 
-    res.redirect(buildReturnUrl({ oauth: 'success', platform, imported: String(importedCount) }));
+    res.json({ ok: true, platform, imported: importedCount });
   } catch (err) {
-    console.error('OAuth callback error:', err);
-    res.redirect(buildReturnUrl({ oauth: 'error', platform, reason: err instanceof Error ? err.message.slice(0, 140) : 'callback_error' }));
+    console.error('OAuth completion error:', err);
+    res.status(500).json({ error: 'Could not finish connecting the channel' });
   }
 });
 
@@ -1503,12 +1698,23 @@ app.get('/api/webhooks/:platform', (req, res) => {
 app.post('/api/webhooks/:platform', async (req, res) => {
   const platform = String(req.params.platform || '').toLowerCase();
   if (!VALID_PLATFORMS.includes(platform)) return res.status(400).json({ error: 'Unsupported platform' });
-  const { ownerId, businessId, senderName, senderHandle, message, type = 'comment' } = req.body || {};
-  if (ownerId && senderName && message) {
+  const ownerId = verifyWebhookToken(req.query.token || req.headers['x-webhook-token'], platform);
+  if (!ownerId) {
+    // Meta signs its own events. Acknowledge them so the subscription stays active; they are not imported yet.
+    const metaSecret = process.env.META_APP_SECRET;
+    const signature = req.headers['x-hub-signature-256'];
+    if (metaSecret && signature && req.rawBody) {
+      const expected = `sha256=${crypto.createHmac('sha256', metaSecret).update(req.rawBody).digest('hex')}`;
+      if (safeEqual(signature, expected)) return res.json({ ok: true, imported: false });
+    }
+    return res.status(401).json({ error: 'Invalid webhook token. Copy the webhook URL again from Channels.' });
+  }
+  const { businessId, senderName, senderHandle, message, type } = req.body || {};
+  if (senderName && message) {
     await pool.query(
       `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
-      [newId('inb_'), String(ownerId).slice(0, 64), String(businessId || '').slice(0, 64), platform, type, String(senderName).slice(0, 100), String(senderHandle || '@user').slice(0, 80), String(message).slice(0, 2000), /urgent|سعر|مشكلة|شكوى|price|help/i.test(String(message)) ? 'urgent' : 'neutral', new Date().toISOString()]
+      [newId('inb_'), ownerId, String(businessId || '').slice(0, 64), platform, oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle || '@user').slice(0, 80), String(message).slice(0, 2000), /urgent|سعر|مشكلة|شكوى|price|help/i.test(String(message)) ? 'urgent' : 'neutral', new Date().toISOString()]
     );
   }
   res.json({ ok: true });
@@ -1567,7 +1773,7 @@ async function executePublishPost(postId, expectedOwnerId = null) {
         for (const key of candidateKeys) {
           const [tRows] = await pool.query('SELECT encrypted_payload FROM oauth_tokens WHERE id = ? LIMIT 1', [key]);
           if (tRows.length) {
-            tokenPayload = decryptJson(tRows[0].encrypted_payload);
+            tokenPayload = decryptStoredToken(tRows[0].encrypted_payload);
             break;
           }
         }
@@ -1620,31 +1826,23 @@ async function executePublishPost(postId, expectedOwnerId = null) {
 
     if (acc?.webhook_url && /^https:\/\//i.test(acc.webhook_url)) {
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 7000);
-        const hResp = await fetch(acc.webhook_url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            event: 'novel_social.post.publish',
-            postId,
-            businessId: post.business_id || '',
-            platform,
-            handle: acc.handle,
-            title: post.title,
-            content: post.content,
-            hashtags,
-            mediaUrl: post.media_url || '',
-            firstComment: post.first_comment || '',
-            publishedAt: now,
-          }),
+        webhookDelivered = await postWebhook(acc.webhook_url, {
+          event: 'novel_social.post.publish',
+          postId,
+          businessId: post.business_id || '',
+          platform,
+          handle: acc.handle,
+          title: post.title,
+          content: post.content,
+          hashtags,
+          mediaUrl: post.media_url || '',
+          firstComment: post.first_comment || '',
+          publishedAt: now,
         });
-        clearTimeout(timer);
-        webhookDelivered = hResp.ok;
-        if (mode === 'studio-dispatch') mode = hResp.ok ? 'webhook-live' : 'webhook-failed';
-      } catch {
-        if (mode === 'studio-dispatch') mode = 'webhook-timeout';
+        if (mode === 'studio-dispatch') mode = webhookDelivered ? 'webhook-live' : 'webhook-failed';
+      } catch (err) {
+        console.error('Webhook delivery failed:', err instanceof Error ? err.message : err);
+        if (mode === 'studio-dispatch') mode = err?.name === 'AbortError' || err?.name === 'TimeoutError' ? 'webhook-timeout' : 'webhook-failed';
       }
     }
 
@@ -1857,6 +2055,14 @@ const distDir = path.join(__dirname, 'dist');
 app.use(express.static(distDir));
 app.get('*', (_req, res) => {
   res.sendFile(path.join(distDir, 'index.html'));
+});
+
+// Last resort: answer with an error instead of crashing or leaking details
+app.use((err, _req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) console.error('Unhandled request error:', err);
+  res.status(status).json({ error: status === 500 ? 'Internal server error' : 'Invalid request' });
 });
 
 if (process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false') {

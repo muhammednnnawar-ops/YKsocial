@@ -75,6 +75,58 @@ export async function loginAccount(email: string, password: string): Promise<Use
   return res.user;
 }
 
+const LOGIN_VERIFIER_KEY = 'novel_social_login_verifier';
+
+/** Starts Google / Facebook sign-in and returns the provider page to open. */
+export async function startSocialLogin(provider: 'google' | 'facebook', android: boolean): Promise<string> {
+  const res = await apiRequest<{ authorizationUrl: string; verifier: string }>(
+    `/api/auth/oauth/${provider}/start${android ? '?client=android' : ''}`
+  );
+  localStorage.setItem(LOGIN_VERIFIER_KEY, res.verifier);
+  return res.authorizationUrl;
+}
+
+/** Trades the one-time code from the redirect for a session. Only works where the sign-in started. */
+export async function exchangeLoginCode(code: string): Promise<void> {
+  const verifier = localStorage.getItem(LOGIN_VERIFIER_KEY) || '';
+  localStorage.removeItem(LOGIN_VERIFIER_KEY);
+  const res = await apiRequest<{ token: string }>('/api/auth/oauth/exchange', {
+    method: 'POST',
+    body: { code, verifier },
+  });
+  setAuthToken(res.token);
+}
+
+export interface LoginRedirectResult {
+  status: 'none' | 'success' | 'error';
+  provider: string;
+  announced: boolean;
+}
+
+let loginRedirect: Promise<LoginRedirectResult> | null = null;
+
+/** Handles the ?auth_code= / ?auth_error= return once per page load, however often it is called. */
+export function consumeLoginRedirect(): Promise<LoginRedirectResult> {
+  loginRedirect ??= (async (): Promise<LoginRedirectResult> => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('auth_code');
+    const authError = params.get('auth_error');
+    const provider = params.get('auth_provider') || authError || '';
+    if (!code && !authError) return { status: 'none', provider, announced: true };
+    for (const key of ['auth_code', 'auth_provider', 'auth_error']) params.delete(key);
+    const query = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${query ? `?${query}` : ''}`);
+    if (!code) return { status: 'error', provider, announced: false };
+    try {
+      await exchangeLoginCode(code);
+      return { status: 'success', provider, announced: false };
+    } catch {
+      return { status: 'error', provider, announced: false };
+    }
+  })();
+  return loginRedirect;
+}
+
 export async function fetchSession(): Promise<{
   user: UserProfile | null;
   appSettings?: AppSettings;
@@ -109,6 +161,14 @@ export function mapAuthError(err: unknown, lang: Language): string {
       return isAr ? 'كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل.' : 'Password must be at least 6 characters.';
     case 'auth/invalid-credential':
       return isAr ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Incorrect email or password.';
+    case 'auth/too-many-requests':
+      return isAr
+        ? 'محاولات كثيرة. انتظر 15 دقيقة ثم حاول مرة أخرى.'
+        : 'Too many attempts. Wait 15 minutes and try again.';
+    case 'auth/email-reserved':
+      return isAr
+        ? 'هذا البريد يسجّل الدخول عبر Google أو Facebook فقط.'
+        : 'This email can only sign in with Google or Facebook.';
     default:
       if (/suspended/i.test(msg)) {
         return isAr ? 'تم إيقاف هذا الحساب من قِبل الإدارة.' : 'This account has been suspended.';

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Globe, Lock, Mail, Moon, Sun, User as UserIcon, X } from 'lucide-react';
-import { loginAccount, mapAuthError, registerAccount } from '../lib/api';
-import { getApiBaseUrl, isNativeAndroid, openInAppAuth } from '../lib/capacitorBridge';
+import { ApiError, loginAccount, mapAuthError, registerAccount, startSocialLogin } from '../lib/api';
+import { isNativeAndroid, openInAppAuth } from '../lib/capacitorBridge';
 import type { Language, ThemeMode, UserProfile } from '../types/social';
 
 export type AuthMode = 'signin' | 'signup';
@@ -279,20 +279,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             setError('');
             setSubmitting(true);
             try {
-              const qs = isNativeAndroid() ? '?client=android' : '';
-              const res = await fetch(`${getApiBaseUrl()}/api/auth/oauth/google/start${qs}`);
-              const data = await res.json().catch(() => ({}));
-              if (!res.ok || !data.authorizationUrl) {
-                setError(
-                  isAr
-                    ? 'تعذر بدء تسجيل الدخول عبر Google حالياً.'
-                    : data.error || 'Could not start Google Sign-In.'
-                );
-                return;
+              await openInAppAuth(await startSocialLogin('google', isNativeAndroid()));
+            } catch (err) {
+              if (err instanceof ApiError) {
+                setError(isAr ? 'تعذر بدء تسجيل الدخول عبر Google حالياً.' : err.message);
+              } else {
+                setError(isAr ? 'تعذر الاتصال بخدمة Google.' : 'Could not start Google login.');
               }
-              await openInAppAuth(data.authorizationUrl);
-            } catch {
-              setError(isAr ? 'تعذر الاتصال بخدمة Google.' : 'Could not start Google login.');
             } finally {
               setSubmitting(false);
             }
@@ -316,20 +309,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             setError('');
             setSubmitting(true);
             try {
-              const qs = isNativeAndroid() ? '?client=android' : '';
-              const res = await fetch(`${getApiBaseUrl()}/api/auth/oauth/facebook/start${qs}`);
-              const data = await res.json().catch(() => ({}));
-              if (!res.ok || !data.authorizationUrl) {
-                setError(
-                  isAr
-                    ? 'تعذر بدء تسجيل الدخول عبر Facebook حالياً.'
-                    : data.error || 'Could not start Facebook login.'
-                );
-                return;
+              await openInAppAuth(await startSocialLogin('facebook', isNativeAndroid()));
+            } catch (err) {
+              if (err instanceof ApiError) {
+                setError(isAr ? 'تعذر بدء تسجيل الدخول عبر Facebook حالياً.' : err.message);
+              } else {
+                setError(isAr ? 'تعذر الاتصال بخدمة Facebook.' : 'Could not start Facebook login.');
               }
-              await openInAppAuth(data.authorizationUrl);
-            } catch {
-              setError(isAr ? 'تعذر الاتصال بخدمة Facebook.' : 'Could not start Facebook login.');
             } finally {
               setSubmitting(false);
             }
