@@ -679,7 +679,7 @@ app.get('/api/auth/oauth/facebook/start', (req, res) => {
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: 'code',
-    scope: 'email,public_profile',
+    scope: 'public_profile',
     state,
   }).toString()}`;
   res.json({ authorizationUrl: url });
