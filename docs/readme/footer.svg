@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 140" role="img" aria-label="Waves with a small post surfing on them" font-family="'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif">
+<style>.w1{animation:w 9s linear infinite}.w2{animation:w 6s linear infinite reverse}@keyframes w{to{transform:translateX(-300px)}}
+.surf{animation:surf 3s ease-in-out infinite;transform-origin:600px 60px}@keyframes surf{0%,100%{transform:translateY(0) rotate(-7deg)}50%{transform:translateY(-12px) rotate(7deg)}}@media (prefers-reduced-motion: reduce) { * { animation: none !important } .fly { display: none } }</style>
+<defs><clipPath id="c"><rect width="1200" height="140" rx="26"/></clipPath></defs>
+<g clip-path="url(#c)"><rect width="1200" height="140" fill="#111318"/><path class="w1" d="M0 88q75 -34 150 0t150 0q75 -34 150 0t150 0q75 -34 150 0t150 0q75 -34 150 0t150 0q75 -34 150 0t150 0q75 -34 150 0t150 0V140H0Z" fill="#0F766E"/>
+<g class="surf"><rect x="575" y="26" width="50" height="46" rx="10" fill="#fff"/><circle cx="591" cy="44" r="3.5" fill="#111318"/><circle cx="609" cy="44" r="3.5" fill="#111318"/><path d="M591 55q9 8 18 0" stroke="#D94E2A" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M552 82q48 14 96 0" stroke="#EAB308" stroke-width="8" fill="none" stroke-linecap="round"/></g>
+<path class="w2" d="M0 110q75 -26 150 0t150 0q75 -26 150 0t150 0q75 -26 150 0t150 0q75 -26 150 0t150 0q75 -26 150 0t150 0q75 -26 150 0t150 0V140H0Z" fill="#D94E2A"/></g>
+</svg>
