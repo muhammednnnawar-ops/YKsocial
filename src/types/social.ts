@@ -31,6 +31,7 @@ export interface AppSettings {
   announcement: string;
   registrationOpen: boolean;
   maintenanceMode: boolean;
+  geminiModel?: string;
   updatedAt?: string;
 }
 

@@ -207,14 +207,23 @@ async function initDatabase() {
         announcement VARCHAR(400) NOT NULL DEFAULT '',
         registration_open TINYINT(1) NOT NULL DEFAULT 1,
         maintenance_mode TINYINT(1) NOT NULL DEFAULT 0,
+        gemini_model VARCHAR(64) NOT NULL DEFAULT 'gemini-2.5-flash',
         updated_at VARCHAR(40) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
 
+    try {
+      await pool.query(
+        "ALTER TABLE app_settings ADD COLUMN gemini_model VARCHAR(64) NOT NULL DEFAULT 'gemini-2.5-flash'"
+      );
+    } catch {
+      // Column already exists
+    }
+
     const now = new Date().toISOString();
     await pool.query(
-      `INSERT IGNORE INTO app_settings (id, app_name, announcement, registration_open, maintenance_mode, updated_at)
-       VALUES ('global', 'Novel Social', '', 1, 0, ?)`,
+      `INSERT IGNORE INTO app_settings (id, app_name, announcement, registration_open, maintenance_mode, gemini_model, updated_at)
+       VALUES ('global', 'Novel Social', '', 1, 0, 'gemini-2.5-flash', ?)`,
       [now]
     );
 
@@ -277,14 +286,14 @@ const OAUTH_PROVIDERS = {
     envClientSecret: 'META_APP_SECRET',
     authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
     tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
-    scope: 'pages_show_list,pages_read_engagement,pages_manage_posts,pages_messaging',
+    scope: process.env.META_FB_SCOPES || 'pages_show_list,pages_read_engagement,pages_manage_posts',
   },
   instagram: {
     envClientId: 'META_APP_ID',
     envClientSecret: 'META_APP_SECRET',
     authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
     tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
-    scope: 'instagram_basic,instagram_content_publish,instagram_manage_comments,pages_show_list',
+    scope: process.env.META_IG_SCOPES || 'pages_show_list,instagram_basic,instagram_content_publish',
   },
   tiktok: {
     envClientId: 'TIKTOK_CLIENT_KEY',
@@ -345,11 +354,12 @@ function encryptJson(obj) {
   const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
   const enc = Buffer.concat([cipher.update(JSON.stringify(obj), 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return Buffer.concat([iv, tag, enc]).toString('base64');
+  return Buffer.concat([iv, tag, enc]).toString('base64url');
 }
 
 function decryptJson(b64) {
-  const rawBuf = Buffer.from(b64, 'base64');
+  const normalized = String(b64 || '').replace(/-/g, '+').replace(/_/g, '/');
+  const rawBuf = Buffer.from(normalized, 'base64');
   const iv = rawBuf.subarray(0, 12);
   const tag = rawBuf.subarray(12, 28);
   const enc = rawBuf.subarray(28);
@@ -470,6 +480,28 @@ app.get('/api/health', async (_req, res) => {
     schedulerActive: process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false',
     timestamp: new Date().toISOString(),
   });
+});
+
+// App Version & In-App Android Auto-Updater metadata
+app.get('/api/app/version', (_req, res) => {
+  const fallback = {
+    version: '2.1.0',
+    versionCode: 2,
+    apkUrl: 'https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk',
+    releaseNotesAr: 'تحديث جديد لتحسين الأداء والربط مع المنصات.',
+    releaseNotesEn: 'New update with improved performance and channel connectors.',
+    forceUpdate: false,
+  };
+  try {
+    const versionFile = path.join(__dirname, 'app-version.json');
+    if (fs.existsSync(versionFile)) {
+      const parsed = JSON.parse(fs.readFileSync(versionFile, 'utf8'));
+      return res.json({ ...fallback, ...parsed });
+    }
+  } catch (err) {
+    console.error('Failed to read app-version.json:', err);
+  }
+  res.json(fallback);
 });
 
 // ================= AUTH ROUTES =================
@@ -1205,6 +1237,7 @@ app.get('/api/integrations/status', requireAuth, (req, res) => {
 app.get('/api/oauth/:platform/start', requireAuth, (req, res) => {
   const platform = String(req.params.platform || '').toLowerCase();
   const businessId = String(req.query.businessId || '').trim();
+  const client = req.query.client === 'android' ? 'android' : 'web';
   const cfg = OAUTH_PROVIDERS[platform];
   if (!cfg) return res.status(400).json({ error: 'Unsupported platform' });
   const clientId = process.env[cfg.envClientId];
@@ -1214,16 +1247,29 @@ app.get('/api/oauth/:platform/start', requireAuth, (req, res) => {
       envVars: [cfg.envClientId, cfg.envClientSecret],
     });
   }
-  const state = encodeURIComponent(
-    encryptJson({ uid: req.user.uid, businessId, platform, nonce: crypto.randomBytes(8).toString('hex'), ts: Date.now() })
-  );
+  const state = encryptJson({
+    uid: req.user.uid,
+    businessId,
+    platform,
+    client,
+    nonce: crypto.randomBytes(8).toString('hex'),
+    ts: Date.now(),
+  });
   const redirectUri = `${getAppBaseUrl(req)}/api/oauth/${platform}/callback`;
-  const params = new URLSearchParams({ response_type: 'code', redirect_uri: redirectUri, scope: cfg.scope, state });
+  const params = new URLSearchParams({ response_type: 'code', redirect_uri: redirectUri, state });
+  if ((platform === 'facebook' || platform === 'instagram') && process.env.META_LOGIN_CONFIG_ID) {
+    params.set('config_id', process.env.META_LOGIN_CONFIG_ID);
+  } else {
+    params.set('scope', cfg.scope);
+  }
   if (platform === 'tiktok') params.set('client_key', clientId);
   else params.set('client_id', clientId);
   if (platform === 'youtube') {
     params.set('access_type', 'offline');
     params.set('prompt', 'consent');
+  }
+  if (platform === 'facebook' || platform === 'instagram') {
+    params.set('auth_type', 'rerequest');
   }
   res.json({ authorizationUrl: `${cfg.authUrl}?${params.toString()}`, callbackUrl: redirectUri });
 });
@@ -1233,36 +1279,77 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
   const code = String(req.query.code || '');
   const stateRaw = String(req.query.state || '');
   const cfg = OAUTH_PROVIDERS[platform];
-  if (!cfg || !code || !stateRaw) return res.redirect(`/?oauth=error&platform=${encodeURIComponent(platform)}`);
+
+  let parsedState = null;
+  try {
+    if (stateRaw) parsedState = decryptJson(decodeURIComponent(stateRaw));
+  } catch {
+    try {
+      if (stateRaw) parsedState = decryptJson(stateRaw);
+    } catch {
+      parsedState = null;
+    }
+  }
+  const isAndroid = parsedState?.client === 'android';
+  const buildReturnUrl = (paramsObj) => {
+    const qs = new URLSearchParams(paramsObj).toString();
+    return isAndroid ? `novelsocial://oauth?${qs}` : `/?${qs}`;
+  };
+
+  if (req.query.error) {
+    const reason = String(req.query.error_description || req.query.error_message || req.query.error).slice(0, 180);
+    return res.redirect(buildReturnUrl({ oauth: 'error', platform, reason }));
+  }
+
+  if (!cfg || !code || !parsedState?.uid) {
+    return res.redirect(buildReturnUrl({ oauth: 'error', platform, reason: 'missing_code_or_state' }));
+  }
 
   try {
-    const state = decryptJson(decodeURIComponent(stateRaw));
+    const state = parsedState;
     const clientId = process.env[cfg.envClientId];
     const clientSecret = process.env[cfg.envClientSecret];
-    if (!clientId || !clientSecret) return res.redirect(`/?oauth=error&platform=${encodeURIComponent(platform)}`);
+    if (!clientId || !clientSecret) {
+      return res.redirect(buildReturnUrl({ oauth: 'error', platform, reason: 'missing_server_keys' }));
+    }
 
     const redirectUri = `${getAppBaseUrl(req)}/api/oauth/${platform}/callback`;
-    const body = new URLSearchParams({
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: redirectUri,
-      client_id: clientId,
-      client_secret: clientSecret,
-    });
-    if (platform === 'tiktok') body.set('client_key', clientId);
+    let tokenResp;
+    if (platform === 'facebook' || platform === 'instagram') {
+      // Meta Graph API expects GET with query parameters (no grant_type)
+      const metaTokenUrl = `${cfg.tokenUrl}?${new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
+        code,
+      }).toString()}`;
+      tokenResp = await fetch(metaTokenUrl);
+    } else {
+      const body = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        client_id: clientId,
+        client_secret: clientSecret,
+      });
+      if (platform === 'tiktok') body.set('client_key', clientId);
+      tokenResp = await fetch(cfg.tokenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+    }
 
-    const tokenResp = await fetch(cfg.tokenUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    });
     const tokenData = await tokenResp.json().catch(() => ({}));
     if (!tokenResp.ok || tokenData.error) {
-      return res.redirect(`/?oauth=error&platform=${encodeURIComponent(platform)}`);
+      const reason = String(tokenData?.error?.message || tokenData?.error_description || tokenData?.error || 'token_exchange_failed').slice(0, 180);
+      console.error(`OAuth token exchange failed (${platform}):`, reason);
+      return res.redirect(buildReturnUrl({ oauth: 'error', platform, reason }));
     }
 
     const now = new Date().toISOString();
     const storedPayload = { ...tokenData };
+    let importedCount = 0;
 
     if ((platform === 'facebook' || platform === 'instagram') && tokenData.access_token) {
       try {
@@ -1294,9 +1381,10 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
             await pool.query(
               `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
                VALUES (?, ?, ?, 'facebook', ?, ?, 'connected', ?, 0, 0, 1, 1, ?, ?)
-               ON DUPLICATE KEY UPDATE display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
+               ON DUPLICATE KEY UPDATE business_id=VALUES(business_id), display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
               [fbId, state.uid, state.businessId || '', handle.slice(0, 80), String(page.name).slice(0, 100), Number(page.fan_count) || 0, now, now]
             );
+            importedCount += 1;
           }
           const ig = page.instagram_business_account;
           if (ig?.id) {
@@ -1304,13 +1392,39 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
             await pool.query(
               `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
                VALUES (?, ?, ?, 'instagram', ?, ?, 'connected', ?, 0, 0, 1, 1, ?, ?)
-               ON DUPLICATE KEY UPDATE display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
+               ON DUPLICATE KEY UPDATE business_id=VALUES(business_id), display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
               [igId, state.uid, state.businessId || '', (ig.username ? `@${ig.username}` : `@ig_${ig.id}`).slice(0, 80), String(ig.name || ig.username || page.name || 'Instagram Business').slice(0, 100), Number(ig.followers_count) || 0, now, now]
             );
+            importedCount += 1;
           }
         }
       } catch (metaErr) {
         console.error('Meta import warning:', metaErr);
+      }
+    } else if (platform === 'youtube' && tokenData.access_token) {
+      try {
+        const ytResp = await fetch(
+          'https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true',
+          { headers: { Authorization: `Bearer ${tokenData.access_token}` } }
+        );
+        const ytJson = await ytResp.json().catch(() => ({}));
+        const channels = Array.isArray(ytJson.items) ? ytJson.items : [];
+        for (const ch of channels) {
+          if (!ch.id) continue;
+          const ytId = `yt_${state.uid}_${ch.id}`;
+          const title = ch.snippet?.title || 'YouTube Channel';
+          const customUrl = ch.snippet?.customUrl || `@yt_${ch.id.slice(0, 8)}`;
+          const subs = Number(ch.statistics?.subscriberCount) || 0;
+          await pool.query(
+            `INSERT INTO social_accounts (id, owner_id, business_id, platform, handle, display_name, status, followers_count, engagement_rate, monthly_reach, auto_publish, oauth_connected, created_at, updated_at)
+             VALUES (?, ?, ?, 'youtube', ?, ?, 'connected', ?, 0, 0, 1, 1, ?, ?)
+             ON DUPLICATE KEY UPDATE business_id=VALUES(business_id), display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
+            [ytId, state.uid, state.businessId || '', String(customUrl).slice(0, 80), String(title).slice(0, 100), subs, now, now]
+          );
+          importedCount += 1;
+        }
+      } catch (ytErr) {
+        console.error('YouTube import warning:', ytErr);
       }
     }
 
@@ -1325,13 +1439,13 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
     await pool.query(
       `INSERT INTO activity_logs (id, owner_id, business_id, action, summary, platforms_json, created_at)
        VALUES (?, ?, ?, 'oauth_connected', ?, ?, ?)`,
-      [newId('log_'), state.uid, state.businessId || '', `Connected OAuth 2.0 for ${platform}`, JSON.stringify([platform]), now]
+      [newId('log_'), state.uid, state.businessId || '', `Connected OAuth 2.0 for ${platform} (${importedCount} accounts)`, JSON.stringify([platform]), now]
     );
 
-    res.redirect(`/?oauth=success&platform=${encodeURIComponent(platform)}`);
+    res.redirect(buildReturnUrl({ oauth: 'success', platform, imported: String(importedCount) }));
   } catch (err) {
     console.error('OAuth callback error:', err);
-    res.redirect(`/?oauth=error&platform=${encodeURIComponent(platform)}`);
+    res.redirect(buildReturnUrl({ oauth: 'error', platform, reason: err instanceof Error ? err.message.slice(0, 140) : 'callback_error' }));
   }
 });
 
@@ -1550,10 +1664,25 @@ app.post('/api/cron/publish-due', async (req, res) => {
 });
 
 // ================= GEMINI AI =================
+const ALLOWED_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'];
+
+async function getActiveGeminiModel() {
+  try {
+    if (dbReady) {
+      const [rows] = await pool.query('SELECT gemini_model FROM app_settings WHERE id = ? LIMIT 1', ['global']);
+      const saved = rows[0]?.gemini_model;
+      if (saved && ALLOWED_GEMINI_MODELS.includes(saved)) return saved;
+    }
+  } catch {
+    // Fallback to env/default
+  }
+  return process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+}
+
 async function generateWithGemini(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = await getActiveGeminiModel();
   const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1641,9 +1770,10 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
             announcement: s.announcement,
             registrationOpen: Boolean(s.registration_open),
             maintenanceMode: Boolean(s.maintenance_mode),
+            geminiModel: s.gemini_model || 'gemini-2.5-flash',
             updatedAt: s.updated_at,
           }
-        : { appName: 'Novel Social', announcement: '', registrationOpen: true, maintenanceMode: false },
+        : { appName: 'Novel Social', announcement: '', registrationOpen: true, maintenanceMode: false, geminiModel: 'gemini-2.5-flash' },
     });
   } catch (err) {
     console.error('Admin overview error:', err);
@@ -1666,13 +1796,14 @@ app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =>
 });
 
 app.put('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
-  const { appName = 'Novel Social', announcement = '', registrationOpen = true, maintenanceMode = false } = req.body || {};
+  const { appName = 'Novel Social', announcement = '', registrationOpen = true, maintenanceMode = false, geminiModel = 'gemini-2.5-flash' } = req.body || {};
+  const safeModel = ALLOWED_GEMINI_MODELS.includes(geminiModel) ? geminiModel : 'gemini-2.5-flash';
   const now = new Date().toISOString();
   await pool.query(
-    `INSERT INTO app_settings (id, app_name, announcement, registration_open, maintenance_mode, updated_at)
-     VALUES ('global', ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE app_name=VALUES(app_name), announcement=VALUES(announcement), registration_open=VALUES(registration_open), maintenance_mode=VALUES(maintenance_mode), updated_at=VALUES(updated_at)`,
-    [String(appName).trim().slice(0, 80) || 'Novel Social', String(announcement).trim().slice(0, 400), registrationOpen ? 1 : 0, maintenanceMode ? 1 : 0, now]
+    `INSERT INTO app_settings (id, app_name, announcement, registration_open, maintenance_mode, gemini_model, updated_at)
+     VALUES ('global', ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE app_name=VALUES(app_name), announcement=VALUES(announcement), registration_open=VALUES(registration_open), maintenance_mode=VALUES(maintenance_mode), gemini_model=VALUES(gemini_model), updated_at=VALUES(updated_at)`,
+    [String(appName).trim().slice(0, 80) || 'Novel Social', String(announcement).trim().slice(0, 400), registrationOpen ? 1 : 0, maintenanceMode ? 1 : 0, safeModel, now]
   );
   res.json({ ok: true });
 });

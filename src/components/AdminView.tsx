@@ -44,6 +44,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [stats, setStats] = useState({ users: 0, businesses: 0, accounts: 0, posts: 0 });
   const [health, setHealth] = useState<HealthSnapshot | null>(null);
+  const [appReleaseVersion, setAppReleaseVersion] = useState<string>('');
   const [runningCron, setRunningCron] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -52,24 +53,32 @@ export const AdminView: React.FC<AdminViewProps> = ({
     announcement: '',
     registrationOpen: true,
     maintenanceMode: false,
+    geminiModel: 'gemini-2.5-flash',
   });
   const [savingSettings, setSavingSettings] = useState(false);
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
     try {
-      const [overview, healthRes] = await Promise.all([
+      const [overview, healthRes, versionRes] = await Promise.all([
         apiRequest<{
           users: UserProfile[];
           stats: { users: number; businesses: number; accounts: number; posts: number };
           settings: AppSettings;
         }>('/api/admin/overview'),
         fetch(`${getApiBaseUrl()}/api/health`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`${getApiBaseUrl()}/api/app/version`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
       setUsers(overview.users || []);
       setStats(overview.stats || { users: 0, businesses: 0, accounts: 0, posts: 0 });
-      if (overview.settings) setSettings(overview.settings);
+      if (overview.settings) {
+        setSettings({
+          ...overview.settings,
+          geminiModel: overview.settings.geminiModel || 'gemini-2.5-flash',
+        });
+      }
       if (healthRes) setHealth(healthRes);
+      if (versionRes?.version) setAppReleaseVersion(`v${versionRes.version} (build ${versionRes.versionCode || 1})`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to load admin console');
     } finally {
@@ -231,6 +240,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 {configuredOAuthCount} / {integrations.length || 7}
               </span>
             </div>
+            {appReleaseVersion ? (
+              <div className="admin-status-row">
+                <span>{isAr ? 'آخر إصدار لتطبيق Android' : 'Latest Android APK Release'}</span>
+                <span className="status-pill status-active mono">{appReleaseVersion}</span>
+              </div>
+            ) : null}
           </div>
         </section>
 
@@ -248,6 +263,33 @@ export const AdminView: React.FC<AdminViewProps> = ({
               onChange={(e) => setSettings((s) => ({ ...s, appName: e.target.value }))}
               maxLength={80}
             />
+          </label>
+
+          <label className="field">
+            <span className="field-label">
+              {isAr ? 'موديل الذكاء الاصطناعي لكتابة المحتوى والردود' : 'AI Content & Reply Model (Gemini)'}
+            </span>
+            <select
+              className="select"
+              value={settings.geminiModel || 'gemini-2.5-flash'}
+              onChange={(e) => setSettings((s) => ({ ...s, geminiModel: e.target.value }))}
+            >
+              <option value="gemini-2.5-flash">
+                {isAr
+                  ? 'Gemini 2.5 Flash — الأنسب للشغل اليومي (سريع + ذكي + اقتصادي) [موصى به]'
+                  : 'Gemini 2.5 Flash — Best for daily social content (Fast + Smart) [Recommended]'}
+              </option>
+              <option value="gemini-2.5-pro">
+                {isAr
+                  ? 'Gemini 2.5 Pro — للحملات الاستراتيجية والكتابة الإبداعية المتقدمة'
+                  : 'Gemini 2.5 Pro — Deep strategic campaigns & advanced copywriting'}
+              </option>
+              <option value="gemini-2.0-flash">
+                {isAr
+                  ? 'Gemini 2.0 Flash — خفيف وسريع جداً للردود الفورية'
+                  : 'Gemini 2.0 Flash — Lightweight & ultra-fast for quick replies'}
+              </option>
+            </select>
           </label>
 
           <label className="field">

@@ -1,0 +1,8 @@
+{
+  "version": "2.1.0",
+  "versionCode": 2,
+  "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
+  "releaseNotesAr": "تحديث تلقائي من داخل التطبيق، إصلاح ربط فيسبوك وإنستجرام عبر Meta API، وإعداد موديل الذكاء الاصطناعي Gemini 2.5 Flash.",
+  "releaseNotesEn": "In-app auto-updater, fixed Facebook & Instagram Meta OAuth linking, and Gemini 2.5 Flash AI configuration.",
+  "forceUpdate": false
+}

@@ -1,9 +1,35 @@
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import type { ThemeMode } from '../types/social';
+
+export interface InstalledAppVersion {
+  versionName: string;
+  versionCode: number;
+  packageName: string;
+}
+
+export interface AppVersionManifest {
+  version: string;
+  versionCode: number;
+  apkUrl: string;
+  releaseNotesAr?: string;
+  releaseNotesEn?: string;
+  forceUpdate?: boolean;
+}
+
+interface AppUpdaterPlugin {
+  getAppVersion(): Promise<InstalledAppVersion>;
+  downloadAndInstall(options: { url: string }): Promise<{ status: 'installing' | 'permission_required' }>;
+  addListener(
+    eventName: 'downloadProgress',
+    listenerFunc: (data: { progress: number; downloadedBytes: number; totalBytes: number }) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+const AppUpdater = registerPlugin<AppUpdaterPlugin>('AppUpdater');
 
 const CUSTOM_SERVER_KEY = 'novel_social_api_base_url';
 const DEFAULT_NATIVE_API_URL = 'https://social.novelallin.com';
@@ -56,6 +82,56 @@ export function getApiBaseUrl(): string {
     return DEFAULT_NATIVE_API_URL;
   }
   return '';
+}
+
+export async function getInstalledAppVersion(): Promise<InstalledAppVersion | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await AppUpdater.getAppVersion();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchLatestAppVersion(): Promise<AppVersionManifest | null> {
+  try {
+    const base = getApiBaseUrl();
+    const res = await fetch(`${base}/api/app/version?t=${Date.now()}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as AppVersionManifest;
+    if (!data || typeof data.versionCode !== 'number') return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadAndInstallUpdate(
+  url: string,
+  onProgress?: (progress: number) => void
+): Promise<'installing' | 'permission_required'> {
+  if (!isNativeAndroid()) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return 'installing';
+  }
+  let listener: PluginListenerHandle | null = null;
+  try {
+    if (onProgress) {
+      listener = await AppUpdater.addListener('downloadProgress', (data) => {
+        if (typeof data?.progress === 'number') {
+          onProgress(data.progress);
+        }
+      });
+    }
+    const res = await AppUpdater.downloadAndInstall({ url });
+    return res?.status || 'installing';
+  } finally {
+    if (listener) {
+      await listener.remove().catch(() => {});
+    }
+  }
 }
 
 export async function openInAppAuth(url: string): Promise<void> {

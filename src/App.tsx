@@ -3,6 +3,7 @@ import {
   BarChart3,
   Building2,
   CalendarDays,
+  Download,
   FolderKanban,
   Globe,
   Inbox,
@@ -13,6 +14,7 @@ import {
   Menu,
   Moon,
   PenSquare,
+  RefreshCw,
   Shield,
   Sparkles,
   Sun,
@@ -35,11 +37,18 @@ import { TRANSLATIONS } from './i18n/translations';
 import { apiRequest, fetchSession, logoutAccount, setAuthToken } from './lib/api';
 import {
   closeInAppBrowser,
+  downloadAndInstallUpdate,
+  fetchLatestAppVersion,
+  getInstalledAppVersion,
   getRuntimePlatform,
+  isNativeAndroid,
+  openInAppAuth,
   registerAndroidBackHandler,
   registerDeepLinkHandler,
   syncNativeStatusBar,
   triggerHaptic,
+  type AppVersionManifest,
+  type InstalledAppVersion,
 } from './lib/capacitorBridge';
 import {
   PREVIEW_ACCOUNTS,
@@ -94,6 +103,15 @@ export const App: React.FC = () => {
   const [previewMode, setPreviewMode] = useState(false);
   const [globalAnnouncement, setGlobalAnnouncement] = useState('');
 
+  // In-app Android updater state
+  const [installedVersion, setInstalledVersion] = useState<InstalledAppVersion | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<AppVersionManifest | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingApp, setUpdatingApp] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState(0);
+  const [updatePermissionHint, setUpdatePermissionHint] = useState(false);
+
   // Live MySQL collections (loaded via /api/workspace when authenticated)
   const [liveBusinesses, setLiveBusinesses] = useState<Business[]>([]);
   const [liveAccounts, setLiveAccounts] = useState<SocialAccount[]>([]);
@@ -121,8 +139,83 @@ export const App: React.FC = () => {
     setToasts((prev) => [...prev.slice(-2), { id, text }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3800);
+    }, 5200);
   }, []);
+
+  const checkForUpdates = useCallback(
+    async (silent = true) => {
+      if (!isNativeAndroid()) return;
+      setCheckingUpdate(true);
+      try {
+        const [installed, latest] = await Promise.all([
+          getInstalledAppVersion(),
+          fetchLatestAppVersion(),
+        ]);
+        if (installed) setInstalledVersion(installed);
+        if (installed && latest && latest.versionCode > installed.versionCode) {
+          setAvailableUpdate(latest);
+          if (!silent || latest.forceUpdate) {
+            setUpdateModalOpen(true);
+          }
+        } else {
+          setAvailableUpdate(null);
+          if (!silent) {
+            pushToast(
+              lang === 'ar'
+                ? `التطبيق على أحدث إصدار (v${installed?.versionName || latest?.version || '2.1.0'})`
+                : `You are on the latest version (v${installed?.versionName || latest?.version || '2.1.0'})`
+            );
+          }
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [lang, pushToast]
+  );
+
+  useEffect(() => {
+    if (isNativeAndroid()) {
+      checkForUpdates(true);
+    }
+  }, [checkForUpdates]);
+
+  const handleInstallUpdate = async () => {
+    if (!availableUpdate?.apkUrl || updatingApp) return;
+    setUpdatingApp(true);
+    setUpdateProgress(0);
+    setUpdatePermissionHint(false);
+    try {
+      const status = await downloadAndInstallUpdate(availableUpdate.apkUrl, (pct) => {
+        setUpdateProgress(pct);
+      });
+      if (status === 'permission_required') {
+        setUpdatePermissionHint(true);
+        pushToast(
+          lang === 'ar'
+            ? 'فعّل خيار "السماح بتثبيت التطبيقات من هذا المصدر" ثم اضغط تحميل وتثبيت مرة أخرى.'
+            : 'Enable "Allow from this source" in Android settings, then tap Download & Install again.'
+        );
+      } else {
+        setUpdateProgress(100);
+        pushToast(
+          lang === 'ar'
+            ? 'اكتمل التحميل! اضغط "تثبيت / تحديث" في نافذة الأندرويد.'
+            : 'Download complete! Tap Install / Update on the Android prompt.'
+        );
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر تحميل التحديث. تأكد من الاتصال بالإنترنت.'
+            : 'Update download failed.'
+      );
+    } finally {
+      setUpdatingApp(false);
+    }
+  };
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -136,6 +229,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     return registerAndroidBackHandler(() => {
+      if (updateModalOpen && !availableUpdate?.forceUpdate) {
+        setUpdateModalOpen(false);
+        return true;
+      }
       if (mobileDrawerOpen) {
         setMobileDrawerOpen(false);
         return true;
@@ -146,7 +243,7 @@ export const App: React.FC = () => {
       }
       return false;
     });
-  }, [mobileDrawerOpen, section]);
+  }, [availableUpdate?.forceUpdate, mobileDrawerOpen, section, updateModalOpen]);
 
   const refreshWorkspace = useCallback(async () => {
     try {
@@ -167,6 +264,37 @@ export const App: React.FC = () => {
       console.error('Workspace refresh failed:', err);
     }
   }, []);
+
+  const handleOAuthOutcome = useCallback(
+    (oauthStatus: string, oauthPlatform: string, importedStr: string | null, reason: string | null) => {
+      setSection('channels');
+      if (oauthStatus === 'success') {
+        const importedCount = importedStr ? Number(importedStr) : 1;
+        if (importedCount === 0 && (oauthPlatform === 'facebook' || oauthPlatform === 'instagram')) {
+          pushToast(
+            lang === 'ar'
+              ? `تمت المصادقة مع ${oauthPlatform} لكن لم يتم العثور على صفحات مرتبطة بحسابك أو حساب إنستجرام Business مرتبط بصفحة فيسبوك.`
+              : `Authorized ${oauthPlatform}, but no linked Facebook Pages or Instagram Business accounts were returned.`
+          );
+        } else {
+          pushToast(
+            lang === 'ar'
+              ? `تم ربط قناة ${oauthPlatform || ''} بنجاح (${importedCount || 1} حساب)!`
+              : `Connected ${oauthPlatform || 'channel'} (${importedCount || 1} account)!`
+          );
+        }
+        refreshWorkspace();
+      } else {
+        const detail = reason ? ` (${reason})` : '';
+        pushToast(
+          lang === 'ar'
+            ? `تعذر إتمام ربط ${oauthPlatform || ''}${detail}`
+            : `OAuth connection failed for ${oauthPlatform || 'platform'}${detail}`
+        );
+      }
+    },
+    [lang, pushToast, refreshWorkspace]
+  );
 
   // Bootstrap JWT session (including OAuth callback ?auth_token=) on app start
   useEffect(() => {
@@ -219,13 +347,27 @@ export const App: React.FC = () => {
     };
   }, [lang, pushToast, refreshWorkspace]);
 
-  // Handle Android in-app Custom Tab deep-link return (novelsocial://auth?auth_token=...)
+  // Handle Android in-app Custom Tab deep-link return (novelsocial://auth?... and novelsocial://oauth?...)
   useEffect(() => {
     return registerDeepLinkHandler((rawUrl) => {
       try {
         const parsed = new URL(rawUrl);
         if (parsed.protocol !== 'novelsocial:') return;
         closeInAppBrowser();
+
+        // Channel OAuth return (novelsocial://oauth?oauth=success&platform=facebook&imported=1)
+        const oauthStatus = parsed.searchParams.get('oauth');
+        if (oauthStatus) {
+          handleOAuthOutcome(
+            oauthStatus,
+            parsed.searchParams.get('platform') || '',
+            parsed.searchParams.get('imported'),
+            parsed.searchParams.get('reason')
+          );
+          return;
+        }
+
+        // Social Sign-In return (novelsocial://auth?auth_token=...)
         const authToken = parsed.searchParams.get('auth_token');
         const authProvider = parsed.searchParams.get('auth_provider');
         const authError = parsed.searchParams.get('auth_error');
@@ -257,36 +399,26 @@ export const App: React.FC = () => {
         // ignore malformed deep links
       }
     });
-  }, [lang, pushToast, refreshWorkspace]);
+  }, [handleOAuthOutcome, lang, pushToast, refreshWorkspace]);
 
-  // Handle OAuth 2.0 callback return query params
+  // Handle Web OAuth 2.0 callback return query params
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const oauthStatus = params.get('oauth');
-    const oauthPlatform = params.get('platform');
+    const oauthPlatform = params.get('platform') || '';
+    const importedStr = params.get('imported');
+    const reason = params.get('reason');
     if (oauthStatus) {
-      setSection('channels');
-      if (oauthStatus === 'success') {
-        pushToast(
-          lang === 'ar'
-            ? `تم ربط قناة ${oauthPlatform || ''} بنجاح عبر OAuth 2.0!`
-            : `Connected ${oauthPlatform || 'channel'} via OAuth 2.0!`
-        );
-        refreshWorkspace();
-      } else {
-        pushToast(
-          lang === 'ar'
-            ? `تعذر إتمام ربط ${oauthPlatform || ''}. تأكد من إعدادات OAuth.`
-            : `OAuth connection failed for ${oauthPlatform || 'platform'}.`
-        );
-      }
+      handleOAuthOutcome(oauthStatus, oauthPlatform, importedStr, reason);
       params.delete('oauth');
       params.delete('platform');
+      params.delete('imported');
+      params.delete('reason');
       const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
       window.history.replaceState({}, '', nextUrl);
     }
-  }, [lang, pushToast, refreshWorkspace]);
+  }, [handleOAuthOutcome]);
 
   // Multi-Business resolution & filtering
   const allBusinesses = user ? liveBusinesses : PREVIEW_BUSINESSES;
@@ -656,10 +788,17 @@ export const App: React.FC = () => {
   const handleStartOAuth = async (platform: PlatformId) => {
     if (!ensureSignedIn()) return;
     try {
-      const qs = activeBusinessId ? `?businessId=${encodeURIComponent(activeBusinessId)}` : '';
+      const qsParams = new URLSearchParams();
+      if (activeBusinessId && !activeBusinessId.startsWith('preview-')) {
+        qsParams.set('businessId', activeBusinessId);
+      }
+      if (isNativeAndroid()) {
+        qsParams.set('client', 'android');
+      }
+      const qs = qsParams.toString() ? `?${qsParams.toString()}` : '';
       const res = await apiRequest<{ authorizationUrl: string }>(`/api/oauth/${platform}/start${qs}`);
       if (res.authorizationUrl) {
-        window.location.href = res.authorizationUrl;
+        await openInAppAuth(res.authorizationUrl);
       }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'OAuth not configured');
@@ -819,10 +958,47 @@ export const App: React.FC = () => {
       </nav>
 
       <div className="sidebar-footer">
-        <div className="runtime-pill">
-          <span className="runtime-dot" />
-          <span>{runtime === 'android' ? t.banners.androidReady : t.banners.webMode}</span>
+        <div className="runtime-pill" style={{ justifyContent: 'space-between' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="runtime-dot" />
+            <span>
+              {runtime === 'android'
+                ? `${t.banners.androidReady}${installedVersion ? ` v${installedVersion.versionName}` : ''}`
+                : t.banners.webMode}
+            </span>
+          </span>
         </div>
+        {runtime === 'android' ? (
+          <button
+            type="button"
+            className={`btn btn-sm ${availableUpdate ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ width: '100%' }}
+            disabled={checkingUpdate}
+            onClick={() => {
+              setMobileDrawerOpen(false);
+              if (availableUpdate) {
+                setUpdateModalOpen(true);
+              } else {
+                checkForUpdates(false);
+              }
+            }}
+          >
+            {availableUpdate ? <Download size={14} /> : <RefreshCw size={14} />}
+            <span>
+              {checkingUpdate
+                ? lang === 'ar'
+                  ? 'جاري الفحص...'
+                  : 'Checking...'
+                : availableUpdate
+                  ? lang === 'ar'
+                    ? `تحديث جديد متاح (v${availableUpdate.version})`
+                    : `Update Available (v${availableUpdate.version})`
+                  : lang === 'ar'
+                    ? 'التحقق من التحديثات'
+                    : 'Check for Updates'}
+            </span>
+          </button>
+        ) : null}
         {user ? (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ minWidth: 0 }}>
@@ -888,11 +1064,185 @@ export const App: React.FC = () => {
     </>
   );
 
+  const renderUpdateModal = () => {
+    if (!updateModalOpen || !availableUpdate) return null;
+    const notes = lang === 'ar' ? availableUpdate.releaseNotesAr : availableUpdate.releaseNotesEn;
+    return (
+      <div
+        className="auth-modal-backdrop"
+        onClick={() => {
+          if (!availableUpdate.forceUpdate && !updatingApp) setUpdateModalOpen(false);
+        }}
+      >
+        <div
+          className="auth-modal-card"
+          style={{ maxWidth: 420 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: 12,
+                  background: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Download size={20} />
+              </div>
+              <div>
+                <h2 style={{ fontSize: 17, fontWeight: 800, margin: 0 }}>
+                  {lang === 'ar' ? 'تحديث جديد متاح!' : 'New Update Available!'}
+                </h2>
+                <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {installedVersion ? `v${installedVersion.versionName} → ` : ''}v{availableUpdate.version}
+                </div>
+              </div>
+            </div>
+            {!availableUpdate.forceUpdate && !updatingApp ? (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setUpdateModalOpen(false)}
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
+            ) : null}
+          </div>
+
+          {notes ? (
+            <p
+              style={{
+                fontSize: 13.5,
+                lineHeight: 1.65,
+                color: 'var(--text-secondary)',
+                background: 'var(--bg-subtle)',
+                padding: '10px 12px',
+                borderRadius: 10,
+                marginBottom: 14,
+              }}
+            >
+              {notes}
+            </p>
+          ) : null}
+
+          {updatePermissionHint ? (
+            <div
+              style={{
+                fontSize: 12.5,
+                lineHeight: 1.6,
+                color: 'var(--amber)',
+                background: 'rgba(217, 119, 6, 0.1)',
+                border: '1px solid rgba(217, 119, 6, 0.25)',
+                padding: '8px 10px',
+                borderRadius: 10,
+                marginBottom: 12,
+              }}
+            >
+              {lang === 'ar'
+                ? 'بعد تفعيل إذن "تثبيت التطبيقات غير المعروفة" لـ Novel Social في إعدادات الأندرويد، ارجع واضغط زر التحديث بالأسفل.'
+                : 'After enabling "Install unknown apps" for Novel Social in Android settings, return and tap Update Now below.'}
+            </div>
+          ) : null}
+
+          {updatingApp ? (
+            <div style={{ marginBottom: 14 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  marginBottom: 6,
+                }}
+              >
+                <span>{lang === 'ar' ? 'جاري تحميل التحديث داخل التطبيق...' : 'Downloading update...'}</span>
+                <span className="tabular">{updateProgress}%</span>
+              </div>
+              <div
+                style={{
+                  height: 8,
+                  borderRadius: 99,
+                  background: 'var(--border)',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.max(4, updateProgress)}%`,
+                    background: 'var(--accent)',
+                    transition: 'width 180ms ease',
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            {!availableUpdate.forceUpdate && !updatingApp ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setUpdateModalOpen(false)}
+              >
+                {lang === 'ar' ? 'لاحقاً' : 'Later'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={updatingApp}
+              onClick={handleInstallUpdate}
+            >
+              <Download size={15} />
+              <span>
+                {updatingApp
+                  ? lang === 'ar'
+                    ? `جاري التحميل ${updateProgress}%`
+                    : `Downloading ${updateProgress}%`
+                  : lang === 'ar'
+                    ? 'تحميل وتثبيت التحديث الآن'
+                    : 'Download & Install Now'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   // Unauthenticated Landing Page (Web) or Native Auth Screen (Android)
   if (authReady && !user && !previewMode) {
     if (runtime === 'android') {
       return (
         <>
+          {availableUpdate ? (
+            <div
+              role="status"
+              className="banner banner-accent"
+              style={{ margin: '10px 12px 0', padding: '10px 14px', borderRadius: 12 }}
+            >
+              <span style={{ fontSize: 13, fontWeight: 700, flex: 1 }}>
+                {lang === 'ar'
+                  ? `تحديث جديد متاح لتطبيق Novel Social (v${availableUpdate.version})`
+                  : `New Novel Social update available (v${availableUpdate.version})`}
+              </span>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setUpdateModalOpen(true)}
+              >
+                <Download size={13} /> {lang === 'ar' ? 'تحديث الآن' : 'Update'}
+              </button>
+            </div>
+          ) : null}
           <AuthModal
             lang={lang}
             theme={theme}
@@ -902,6 +1252,7 @@ export const App: React.FC = () => {
             onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
             onSuccess={handleAuthSuccess}
           />
+          {renderUpdateModal()}
           {toasts.length > 0 ? (
             <div className="toast-stack" role="status" aria-live="polite">
               {toasts.map((toast) => (
@@ -1001,6 +1352,30 @@ export const App: React.FC = () => {
         </header>
 
         <main className="page-container">
+          {availableUpdate ? (
+            <div role="status" className="banner banner-accent" style={{ padding: '12px 14px' }}>
+              <div style={{ flex: 1, minWidth: 180 }}>
+                <strong style={{ display: 'block', fontSize: 13.5 }}>
+                  {lang === 'ar'
+                    ? `يتوفر تحديث جديد لتطبيق Novel Social (الإصدار v${availableUpdate.version})`
+                    : `New Novel Social update available (v${availableUpdate.version})`}
+                </strong>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  {lang === 'ar'
+                    ? availableUpdate.releaseNotesAr || 'تحسينات جديدة وإصلاحات للأداء.'
+                    : availableUpdate.releaseNotesEn || 'New improvements and bug fixes.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setUpdateModalOpen(true)}
+              >
+                <Download size={14} /> {lang === 'ar' ? 'تحديث من داخل التطبيق' : 'Update Now'}
+              </button>
+            </div>
+          ) : null}
+
           {globalAnnouncement ? (
             <div role="status" className="banner banner-accent" style={{ padding: '10px 14px' }}>
               <span style={{ fontSize: 13.5, fontWeight: 600 }}>{globalAnnouncement}</span>
@@ -1274,6 +1649,8 @@ export const App: React.FC = () => {
           onSuccess={handleAuthSuccess}
         />
       ) : null}
+
+      {renderUpdateModal()}
 
       {toasts.length > 0 ? (
         <div className="toast-stack" role="status" aria-live="polite">

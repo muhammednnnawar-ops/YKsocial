@@ -44,7 +44,7 @@ jobs:
             --exclude='node_modules/' \
             --exclude='tmp/' \
             -e "ssh -i ~/.ssh/hostarmada_key -p ${SSH_PORT} -o StrictHostKeyChecking=no" \
-            dist server.js app.cjs package.json firebase-applet-config.json \
+            dist server.js app.cjs package.json app-version.json \
             "${SSH_USER}@${SSH_HOST}:~/${APP_DIR}/"
 
       - name: Ensure Node.js App, install runtime deps, and restart
