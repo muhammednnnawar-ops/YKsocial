@@ -25,7 +25,7 @@ fi
 
 if [ ! -f "${APP_DIR}/.env" ]; then
   cp "${APP_DIR}/.env.example" "${APP_DIR}/.env"
-  echo "Created ${APP_DIR}/.env — edit it to add FIREBASE_SERVICE_ACCOUNT_PATH, GEMINI_API_KEY, and OAuth keys."
+  echo "Created ${APP_DIR}/.env. Edit it to add the database settings, GEMINI_API_KEY, and OAuth keys."
 fi
 
 echo "==> Building application..."

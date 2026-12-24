@@ -10,8 +10,8 @@ export async function startFakeMail() {
 }
 
 /** The text of the newest message to this address, once more than `after` have arrived. */
-export async function mailTo(email, after = 0) {
-  for (let i = 0; i < 40; i++) {
+export async function mailTo(email, after = 0, tries = 40) {
+  for (let i = 0; i < tries; i++) {
     const found = mails.filter((m) => m.to === email);
     if (found.length > after) {
       const { raw } = found.at(-1);

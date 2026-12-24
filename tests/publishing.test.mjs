@@ -50,7 +50,7 @@ before(async () => {
   child = launch(8201);
   base = 'http://localhost:8201';
   await ready(base);
-  db = await mysql.createConnection({ host: TEST_DB_HOST, port: TEST_DB_PORT, database: TEST_DB_NAME, user: TEST_DB_USER, password: TEST_DB_PASSWORD });
+  db = await mysql.createConnection({ host: TEST_DB_HOST, port: TEST_DB_PORT, database: TEST_DB_NAME, user: TEST_DB_USER, password: TEST_DB_PASSWORD, allowPublicKeyRetrieval: true });
   await signUp(); // the first account of an empty database is an admin, whose scheduler runs cover everyone
 });
 after(async () => {

@@ -9,8 +9,10 @@
     "start": "node server.js",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-concurrency=1 tests/security.test.mjs tests/publishing.test.mjs tests/data.test.mjs tests/ux.test.mjs tests/privacy.test.mjs",
-    "android:sync": "npm run build && npx cap sync android",
-    "android:open": "npx cap open android"
+    "android:sync": "npm run build && npm run cap -- sync android",
+    "android:open": "npm run cap -- open android",
+    "cap": "node tools/capacitor.cjs",
+    "test:ui": "npm run build && node --test tests/ui.test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",
@@ -31,9 +33,16 @@
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
     "lucide-react": "^0.475.0",
+    "playwright": "^1.66.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"
+  },
+  "overrides": {
+    "@capacitor/cli": {
+      "tar": "^8.2.0",
+      "rimraf": "^6.1.6"
+    }
   }
 }
