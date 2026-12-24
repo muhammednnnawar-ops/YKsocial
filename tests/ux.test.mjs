@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import mysql from 'mysql2/promise';
+import { mails, mailTo, startFakeMail } from './fake-mail.mjs';
 
 const { TEST_DB_HOST = '127.0.0.1', TEST_DB_PORT, TEST_DB_NAME, TEST_DB_USER, TEST_DB_PASSWORD } = process.env;
 if (!TEST_DB_PORT || !TEST_DB_NAME) throw new Error('Set TEST_DB_PORT, TEST_DB_NAME, TEST_DB_USER and TEST_DB_PASSWORD');
@@ -19,7 +19,6 @@ const BARE = 'http://localhost:8213';
 const PASSWORD = 'test-password-1';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'novel-social-ux-'));
 const children = [];
-const mails = [];
 let db, smtp, stderr = '';
 
 async function startServer(base, extra) {
@@ -44,41 +43,9 @@ async function startServer(base, extra) {
   }
 }
 
-/** Just enough SMTP to receive a message. */
-function fakeMailServer() {
-  return net.createServer((socket) => {
-    let to = '', data = null, buffer = '';
-    socket.write('220 fake\r\n');
-    socket.on('error', () => {});
-    socket.on('data', (chunk) => {
-      buffer += chunk;
-      for (let end; (end = buffer.indexOf('\r\n')) >= 0; ) {
-        const line = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        if (data !== null) {
-          if (line !== '.') data += `${line}\n`;
-          else {
-            mails.push({ to, raw: data });
-            data = null;
-            socket.write('250 stored\r\n');
-          }
-        } else if (/^RCPT TO/i.test(line)) {
-          to = /<(.*)>/.exec(line)[1];
-          socket.write('250 ok\r\n');
-        } else if (/^DATA/i.test(line)) {
-          data = '';
-          socket.write('354 go\r\n');
-        } else if (/^QUIT/i.test(line)) socket.end('221 bye\r\n');
-        else socket.write('250 ok\r\n');
-      }
-    });
-  });
-}
-
 before(async () => {
   fs.writeFileSync(path.join(tmp, 'requests.log'), '');
-  smtp = fakeMailServer();
-  await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
+  smtp = await startFakeMail();
   await startServer(FULL, { SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.address().port), SMTP_FROM: 'app@example.test', GEMINI_API_KEY: 'k' });
   await startServer(BARE, {});
   db = await mysql.createConnection({ host: TEST_DB_HOST, port: TEST_DB_PORT, database: TEST_DB_NAME, user: TEST_DB_USER, password: TEST_DB_PASSWORD });
@@ -102,27 +69,14 @@ async function call(method, url, { base = FULL, token, body, headers = {} } = {}
 }
 async function signUp() {
   const email = `u${crypto.randomBytes(5).toString('hex')}@example.test`;
-  const { json } = await call('POST', '/api/auth/register', { body: { email, password: PASSWORD } });
+  // Without email there is nothing to confirm, so the account is ready at once
+  const { json } = await call('POST', '/api/auth/register', { base: BARE, body: { email, password: PASSWORD } });
   return { email, uid: json.user.uid, token: json.token };
 }
 const login = (email, password) => call('POST', '/api/auth/login', { body: { email, password } });
 const reset = (token, password) => call('POST', '/api/auth/reset', { body: { token, password } });
 const forgot = (email, headers) => call('POST', '/api/auth/forgot', { body: { email }, headers });
 
-async function mailTo(email) {
-  for (let i = 0; i < 40; i++) {
-    const found = mails.filter((m) => m.to === email).at(-1);
-    if (found) {
-      const encoded = found.raw.slice(found.raw.indexOf('\n\n'));
-      const text = /base64/i.test(found.raw)
-        ? Buffer.from(encoded, 'base64').toString('utf8')
-        : encoded.replace(/=\n/g, '').replace(/=3D/g, '=');
-      return text;
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  return '';
-}
 const linkIn = (text) => /(http\S+)\/#reset=([\w-]+)/.exec(text) || [];
 
 test('a forgotten password is changed through the emailed link, once', async () => {

@@ -245,6 +245,10 @@ async function initDatabase() {
       'users ADD COLUMN reset_hash VARCHAR(64)',
       'users ADD COLUMN reset_expires_at VARCHAR(40)',
       'users ADD COLUMN sessions_valid_from BIGINT NOT NULL DEFAULT 0',
+      // 0 = registered but not confirmed yet, and never signed in. Accounts from before this column count as confirmed
+      'users ADD COLUMN email_verified TINYINT NOT NULL DEFAULT 1',
+      'users ADD COLUMN verify_hash VARCHAR(64)',
+      'users ADD COLUMN verify_expires_at VARCHAR(40)',
     ]) {
       try {
         await pool.query(`ALTER TABLE ${column}`);
@@ -263,6 +267,7 @@ async function initDatabase() {
     dbReady = true;
     dbError = '';
     console.log('Novel Social MySQL database initialized.');
+    convertStoredMessages().catch((err) => console.error('Message encryption error:', err?.message || err));
   } catch (err) {
     dbReady = false;
     dbError = err instanceof Error ? err.message : String(err);
@@ -274,6 +279,15 @@ initDatabase();
 
 // Express App & CORS
 const app = express();
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  // No other site may show the app inside a frame and trick people into clicking (clickjacking)
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 // One reverse proxy (nginx / LiteSpeed) sits in front of the app and appends the client IP.
 app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 1));
 
@@ -562,6 +576,50 @@ function decryptJson(b64, key = getEncryptionKey()) {
   return JSON.parse(Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8'));
 }
 
+// ---------- Customer messages and replies are encrypted in the database ----------
+const SEALED = 'enc:v1:';
+// INBOX_ENCRYPTION=off turns the stored messages back into plain text at the next start.
+// Do that before going back to a version older than 2.6.0, which cannot read them.
+const encryptsMessages = () => process.env.INBOX_ENCRYPTION !== 'off';
+const sealText = (text) => (encryptsMessages() ? SEALED + encryptJson(String(text)) : String(text));
+
+// null when no key opens it
+function openText(stored) {
+  const text = String(stored ?? '');
+  if (!text.startsWith(SEALED)) return text;
+  try {
+    return decryptStoredToken(text.slice(SEALED.length));
+  } catch {
+    return null;
+  }
+}
+
+// Brings messages stored under the other setting in line. Safe to stop, repeat, or run in several workers.
+async function convertStoredMessages() {
+  const needsWork = (value) => Boolean(value) && value.startsWith(SEALED) !== encryptsMessages();
+  let lastId = '';
+  let converted = 0;
+  for (;;) {
+    const [rows] = await pool.query('SELECT id, message, reply_text FROM inbox_items WHERE id > ? ORDER BY id LIMIT 500', [lastId]);
+    if (!rows.length) break;
+    lastId = rows[rows.length - 1].id;
+    for (const row of rows) {
+      for (const column of ['message', 'reply_text']) {
+        const stored = row[column];
+        if (!needsWork(stored)) continue;
+        const text = openText(stored);
+        if (text === null) {
+          console.error('Message could not be decrypted:', row.id);
+          continue;
+        }
+        const [result] = await pool.query(`UPDATE inbox_items SET ${column} = ? WHERE id = ? AND ${column} = ?`, [sealText(text), row.id, stored]);
+        converted += result.affectedRows;
+      }
+    }
+  }
+  if (converted) console.log(`${encryptsMessages() ? 'Encrypted' : 'Decrypted'} ${converted} stored messages.`);
+}
+
 // Channel tokens saved before the server had its own encryption key must stay readable.
 // Only for rows from our database: never use the old keys for anything a visitor sends.
 function decryptStoredToken(payload) {
@@ -573,7 +631,7 @@ function decryptStoredToken(payload) {
       // try the next key
     }
   }
-  throw new Error('Stored channel token cannot be decrypted; the channel must be connected again');
+  throw new Error('Stored value cannot be decrypted with the current keys');
 }
 
 // Short-lived encrypted tickets used across OAuth redirects
@@ -686,6 +744,7 @@ function serializeUser(row) {
     plan: row.plan,
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
+    emailPending: row.email_verified === 0 || undefined,
   };
 }
 
@@ -825,6 +884,32 @@ app.get('/api/app/version', (_req, res) => {
 });
 
 // ================= AUTH ROUTES =================
+const MIN_PASSWORD = 8;
+const weakPassword = (res) => res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD} characters`, code: 'auth/weak-password' });
+
+// Sends a new confirmation link and ends the request. No session exists before the link is used.
+const VERIFY_EMAIL_MS = 24 * 60 * 60_000;
+async function askToConfirmEmail(req, res, userId, email) {
+  if (!isRateLimited(`verify:${email}`, 3, AUTH_WINDOW_MS)) {
+    try {
+      const token = crypto.randomBytes(32).toString('base64url');
+      await pool.query('UPDATE users SET verify_hash = ?, verify_expires_at = ? WHERE id = ? AND email_verified = 0', [
+        hashResetToken(token), new Date(Date.now() + VERIFY_EMAIL_MS).toISOString(), userId,
+      ]);
+      const link = `${getAppBaseUrl(req)}/#verify=${token}`;
+      await sendEmail(
+        email,
+        'أكّد بريدك في Novel Social | Confirm your email',
+        `افتح الرابط ده واكتب كلمة المرور اللي اخترتها عشان تأكد حسابك. الرابط شغال لمدة 24 ساعة:\n${link}\n\nلو مش إنت اللي سجلت، تجاهل الرسالة.\n\nOpen this link and enter the password you chose to confirm your account. It works for 24 hours:\n${link}\n\nIf you did not sign up, ignore this email.\n`
+      );
+    } catch (err) {
+      console.error('Confirmation email failed:', err?.message || err);
+      return res.status(503).json({ error: 'The confirmation email could not be sent. Check the address or try again later.', code: 'auth/email-failed' });
+    }
+  }
+  res.status(403).json({ error: 'Open the link we sent to your email to confirm your account.', code: 'auth/verify-email' });
+}
+
 app.post('/api/auth/register', async (req, res) => {
   try {
     if (!dbReady) await initDatabase();
@@ -836,9 +921,7 @@ app.post('/api/auth/register', async (req, res) => {
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({ error: 'Invalid email address', code: 'auth/invalid-email' });
     }
-    if (cleanPass.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters', code: 'auth/weak-password' });
-    }
+    if (cleanPass.length < MIN_PASSWORD) return weakPassword(res);
     const ip = getClientIp(req);
     if (ip && isRateLimited(`register:${ip}`, 20, AUTH_WINDOW_MS)) return tooManyAttempts(res);
 
@@ -853,8 +936,9 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(403).json({ error: 'Registration is currently closed by administrator.' });
     }
 
-    const [existing] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [cleanEmail]);
-    if (existing.length) {
+    const [existing] = await pool.query('SELECT id, status, email_verified FROM users WHERE email = ? LIMIT 1', [cleanEmail]);
+    const pending = existing[0]?.email_verified === 0 && existing[0].status === 'active' ? existing[0] : null;
+    if (existing.length && !pending) {
       return res.status(409).json({ error: 'Email already registered', code: 'auth/email-already-in-use' });
     }
     // Admin emails must sign in with Google, and fb_<id> addresses are placeholders for Facebook accounts
@@ -862,16 +946,26 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(403).json({ error: 'This email must be used with Google or Facebook sign-in.', code: 'auth/email-reserved' });
     }
 
-    const uid = newId('usr_');
     const now = new Date().toISOString();
     const role = isAdminUser ? 'admin' : 'user';
     const passHash = hashPassword(cleanPass);
+    // Nobody ever used the unconfirmed account, so whoever signs up now may be the real owner of the address
+    if (pending) {
+      await pool.query('UPDATE users SET password_hash = ?, display_name = ? WHERE id = ? AND email_verified = 0', [
+        passHash, cleanName || cleanEmail.split('@')[0], pending.id,
+      ]);
+      return await askToConfirmEmail(req, res, pending.id, cleanEmail);
+    }
+    const uid = newId('usr_');
+    // Without email there is no way to confirm, so sign-up works as before
+    const mustConfirm = !isAdminUser && canSendEmail();
 
     await pool.query(
-      `INSERT INTO users (id, email, password_hash, display_name, role, status, plan, created_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, 'active', 'free', ?, ?)`,
-      [uid, cleanEmail, passHash, cleanName || cleanEmail.split('@')[0], role, now, now]
+      `INSERT INTO users (id, email, password_hash, display_name, role, status, plan, created_at, last_seen_at, email_verified)
+       VALUES (?, ?, ?, ?, ?, 'active', 'free', ?, ?, ?)`,
+      [uid, cleanEmail, passHash, cleanName || cleanEmail.split('@')[0], role, now, now, mustConfirm ? 0 : 1]
     );
+    if (mustConfirm) return await askToConfirmEmail(req, res, uid, cleanEmail);
 
     const user = {
       uid,
@@ -918,6 +1012,7 @@ app.post('/api/auth/login', async (req, res) => {
 
     rateBuckets.delete(attemptKey);
     if (row.role !== 'admin' && (await isUnderMaintenance())) return underMaintenance(res);
+    if (!row.email_verified) return await askToConfirmEmail(req, res, row.id, cleanEmail);
     const now = new Date().toISOString();
     await pool.query('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, row.id]);
     row.last_seen_at = now;
@@ -928,6 +1023,46 @@ app.post('/api/auth/login', async (req, res) => {
   } catch (err) {
     console.error('Login error:', err);
     res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+// Needs the link and the password together. Otherwise a stranger could sign up with someone's address
+// and get a working account the moment its owner opens the link.
+app.post('/api/auth/verify', async (req, res) => {
+  try {
+    if (!dbReady) await initDatabase();
+    const { token = '', password = '' } = req.body || {};
+    const hash = hashResetToken(token);
+    const ip = getClientIp(req);
+    const limited = [
+      isRateLimited(`verify-try:${hash}`, 10, AUTH_WINDOW_MS),
+      ip ? isRateLimited(`verify-ip:${ip}`, 50, AUTH_WINDOW_MS) : false,
+    ].some(Boolean);
+    if (limited) return tooManyAttempts(res);
+    const now = new Date().toISOString();
+    const [rows] = await pool.query(
+      "SELECT * FROM users WHERE verify_hash = ? AND verify_expires_at > ? AND email_verified = 0 AND status = 'active' LIMIT 1",
+      [hash, now]
+    );
+    if (!rows.length) {
+      return res.status(400).json({ error: 'This confirmation link is invalid or has expired', code: 'auth/verify-invalid' });
+    }
+    if (!verifyPassword(String(password), rows[0].password_hash)) {
+      return res.status(401).json({ error: 'Incorrect password', code: 'auth/invalid-credential' });
+    }
+    const [result] = await pool.query(
+      'UPDATE users SET email_verified = 1, verify_hash = NULL, verify_expires_at = NULL, last_seen_at = ? WHERE id = ? AND verify_hash = ? AND password_hash = ?',
+      [now, rows[0].id, hash, rows[0].password_hash]
+    );
+    if (!result.affectedRows) {
+      return res.status(400).json({ error: 'This confirmation link is invalid or has expired', code: 'auth/verify-invalid' });
+    }
+    if (await isUnderMaintenance()) return underMaintenance(res);
+    const user = serializeUser({ ...rows[0], last_seen_at: now, email_verified: 1 });
+    res.json({ token: signJwt({ uid: user.uid, email: user.email, role: user.role }), user });
+  } catch (err) {
+    console.error('Email confirmation error:', err);
+    res.status(500).json({ error: 'Could not confirm the email' });
   }
 });
 
@@ -1009,12 +1144,11 @@ app.post('/api/auth/reset', async (req, res) => {
     const { token = '', password = '' } = req.body || {};
     const ip = getClientIp(req);
     if (ip && isRateLimited(`reset:${ip}`, 20, AUTH_WINDOW_MS)) return tooManyAttempts(res);
-    if (String(password).length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters', code: 'auth/weak-password' });
-    }
+    if (String(password).length < MIN_PASSWORD) return weakPassword(res);
     const now = new Date();
     const [result] = await pool.query(
-      `UPDATE users SET password_hash = ?, sessions_valid_from = ?, reset_hash = NULL, reset_expires_at = NULL
+      `UPDATE users SET password_hash = ?, sessions_valid_from = ?, reset_hash = NULL, reset_expires_at = NULL,
+         email_verified = 1, verify_hash = NULL, verify_expires_at = NULL
        WHERE reset_hash = ? AND reset_expires_at > ? AND status = 'active'`,
       [hashPassword(String(password)), now.getTime(), hashResetToken(token), now.toISOString()]
     );
@@ -1065,6 +1199,13 @@ async function findOrCreateOAuthUser({ email, displayName, emailVerified = false
   if (rows.length) {
     const row = rows[0];
     if (row.status === 'suspended') throw new Error('Account is suspended');
+    if (!row.email_verified) {
+      // Someone typed this address into the sign-up form and never confirmed it. Their password must not keep working
+      await pool.query('UPDATE users SET email_verified = 1, verify_hash = NULL, verify_expires_at = NULL, password_hash = ? WHERE id = ?', [
+        hashPassword(crypto.randomBytes(24).toString('hex')), row.id,
+      ]);
+      row.email_verified = 1;
+    }
     await pool.query('UPDATE users SET last_seen_at = ? WHERE id = ?', [now, row.id]);
     row.last_seen_at = now;
     return serializeUser(row);
@@ -1308,10 +1449,10 @@ app.get('/api/workspace', requireAuth, async (req, res) => {
         type: r.type,
         senderName: r.sender_name,
         senderHandle: r.sender_handle,
-        message: r.message,
+        message: openText(r.message) ?? UNREADABLE_MESSAGE,
         sentiment: r.sentiment,
         status: r.status,
-        replyText: r.reply_text || undefined,
+        replyText: r.reply_text ? openText(r.reply_text) ?? UNREADABLE_MESSAGE : undefined,
         repliedAt: r.replied_at || undefined,
         replyStatus: r.reply_status || undefined,
         canReply: Boolean(r.reply_url),
@@ -1623,6 +1764,9 @@ app.delete('/api/posts/:id', requireAuth, can('content'), async (req, res) => {
 });
 
 // ================= INBOX CRUD =================
+// Shown when the encryption key was replaced
+const UNREADABLE_MESSAGE = '[تعذر فك تشفير الرسالة / This message could not be decrypted]';
+
 app.post('/api/inbox', requireAuth, can('content'), async (req, res) => {
   const { platform = 'instagram', type = 'comment', senderName = 'Customer', senderHandle = '@user', message = '', sentiment = 'neutral', businessId = '' } = req.body || {};
   const id = newId('inb_');
@@ -1630,7 +1774,7 @@ app.post('/api/inbox', requireAuth, can('content'), async (req, res) => {
   await pool.query(
     `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
-    [id, req.ws.ownerId, businessFor(req.ws, businessId), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), String(message).slice(0, 2000), oneOf(sentiment, INBOX_SENTIMENTS, 'neutral'), now]
+    [id, req.ws.ownerId, businessFor(req.ws, businessId), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), sealText(String(message).slice(0, 2000)), oneOf(sentiment, INBOX_SENTIMENTS, 'neutral'), now]
   );
   res.status(201).json({ id });
 });
@@ -1663,7 +1807,7 @@ app.patch('/api/inbox/:id', requireAuth, can('content'), async (req, res) => {
         type: item.type,
         senderName: item.sender_name,
         senderHandle: item.sender_handle,
-        message: item.message,
+        message: openText(item.message) ?? '',
         reply,
       });
       replyStatus = accepted ? 'sent' : 'failed';
@@ -1673,7 +1817,7 @@ app.patch('/api/inbox/:id', requireAuth, can('content'), async (req, res) => {
     }
   }
   await pool.query('UPDATE inbox_items SET reply_text = ?, replied_at = ?, reply_status = ?, status = ? WHERE id = ?', [
-    reply, new Date().toISOString(), replyStatus, replyStatus === 'sent' ? 'replied' : item.status, item.id,
+    sealText(reply), new Date().toISOString(), replyStatus, replyStatus === 'sent' ? 'replied' : item.status, item.id,
   ]);
   res.json({ ok: true, replyStatus });
 });
@@ -1843,8 +1987,8 @@ app.post('/api/seed', requireAuth, can('owner'), async (req, res) => {
 
     await pool.query(
       `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
-       VALUES (?, ?, ?, 'instagram', 'comment', 'سارة أحمد', '@sara.a', 'ممكن تفاصيل باقات إدارة السوشيال ميديا؟', 'positive', 'unread', ?)`,
-      [newId('inb_'), uid, biz1, now]
+       VALUES (?, ?, ?, 'instagram', 'comment', 'سارة أحمد', '@sara.a', ?, 'positive', 'unread', ?)`,
+      [newId('inb_'), uid, biz1, sealText('ممكن تفاصيل باقات إدارة السوشيال ميديا؟'), now]
     );
 
     res.json({ ok: true });
@@ -2214,7 +2358,7 @@ app.post('/api/webhooks/:platform', async (req, res) => {
     await pool.query(
       `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at, external_id, reply_url)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?)`,
-      [newId('inb_'), ownerId, String(businessId || '').slice(0, 64), platform, oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle || '@user').slice(0, 80), String(message).slice(0, 2000), /urgent|سعر|مشكلة|شكوى|price|help/i.test(String(message)) ? 'urgent' : 'neutral', new Date().toISOString(), String(messageId || '').slice(0, 190) || null, replyUrl ? String(replyUrl) : null]
+      [newId('inb_'), ownerId, String(businessId || '').slice(0, 64), platform, oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle || '@user').slice(0, 80), sealText(String(message).slice(0, 2000)), /urgent|سعر|مشكلة|شكوى|price|help/i.test(String(message)) ? 'urgent' : 'neutral', new Date().toISOString(), String(messageId || '').slice(0, 190) || null, replyUrl ? String(replyUrl) : null]
     );
   }
   res.json({ ok: true });

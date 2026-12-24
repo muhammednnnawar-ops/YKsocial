@@ -124,6 +124,13 @@ export async function loginAccount(email: string, password: string): Promise<Use
   return res.user;
 }
 
+/** Finishes sign-up with the emailed link and the chosen password. */
+export async function confirmEmail(token: string, password: string): Promise<UserProfile> {
+  const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/verify', { method: 'POST', body: { token, password } });
+  setAuthToken(res.token);
+  return res.user;
+}
+
 const LOGIN_VERIFIER_KEY = 'novel_social_login_verifier';
 
 /** Starts Google / Facebook sign-in and returns the provider page to open. */
@@ -210,7 +217,7 @@ export function mapAuthError(err: unknown, lang: Language): string {
     case 'auth/invalid-email':
       return isAr ? 'صيغة البريد الإلكتروني غير صحيحة.' : 'Invalid email address.';
     case 'auth/weak-password':
-      return isAr ? 'كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل.' : 'Password must be at least 6 characters.';
+      return isAr ? 'كلمة المرور ضعيفة، استخدم 8 أحرف على الأقل.' : 'Password must be at least 8 characters.';
     case 'auth/invalid-credential':
       return isAr ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Incorrect email or password.';
     case 'auth/too-many-requests':
@@ -221,6 +228,18 @@ export function mapAuthError(err: unknown, lang: Language): string {
       return isAr
         ? 'التطبيق مش متظبط لإرسال الإيميلات. اطلب من مسؤول التطبيق رابط لتغيير كلمة المرور.'
         : 'This app cannot send emails yet. Ask the app administrator for a password link.';
+    case 'auth/verify-email':
+      return isAr
+        ? 'باقي خطوة: افتح بريدك واضغط على رابط التأكيد. لو مش لاقي الرسالة، بص في الرسايل المزعجة (Spam).'
+        : 'One more step: open your email and use the confirmation link. If you cannot find it, check your spam folder.';
+    case 'auth/email-failed':
+      return isAr
+        ? 'مش قادرين نبعت رسالة التأكيد. راجع البريد، أو جرّب تاني بعد شوية.'
+        : 'The confirmation email could not be sent. Check the address or try again later.';
+    case 'auth/verify-invalid':
+      return isAr
+        ? 'الرابط ده انتهى أو اتستخدم. لو لسه ما أكدتش بريدك، سجّل دخولك وهنبعتلك رابط جديد.'
+        : 'This link has expired or was already used. If your email is not confirmed yet, sign in to get a new one.';
     case 'auth/reset-invalid':
       return isAr ? 'الرابط ده انتهى أو اتستخدم قبل كده. اطلب رابط جديد.' : 'This link has expired or was already used. Ask for a new one.';
     case 'auth/email-reserved':
