@@ -1,10 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Folder, Plus, Send, Trash2, Upload } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
-import type { MediaAsset } from '../types/social';
+import type { Language, MediaAsset } from '../types/social';
 
 interface MediaLibraryViewProps {
   t: TranslationBundle;
+  lang: Language;
+  onNotice: (message: string) => void;
   assets: MediaAsset[];
   onUseAsset: (asset: MediaAsset) => void;
   onAddAsset: (payload: {
@@ -14,20 +16,25 @@ interface MediaLibraryViewProps {
     folder: string;
     aspectRatio: string;
     tags: string[];
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   onUploadFile: (payload: {
     dataUrl: string;
     title: string;
     folder: string;
     aspectRatio: string;
     tags: string[];
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   onDeleteAsset: (assetId: string) => Promise<void>;
   mayEdit: boolean;
 }
 
+const UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const MAX_UPLOAD_MB = 5;
+
 export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   t,
+  lang,
+  onNotice,
   assets,
   onUseAsset,
   onAddAsset,
@@ -58,7 +65,20 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) return;
+    e.target.value = '';
+    if (!UPLOAD_TYPES.includes(file.type)) {
+      onNotice(lang === 'ar' ? 'نوع الملف مش مدعوم. استخدم صورة JPG أو PNG أو WebP أو GIF.' : 'This file type is not supported. Use a JPG, PNG, WebP or GIF image.');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      const size = (file.size / 1024 / 1024).toFixed(1);
+      onNotice(
+        lang === 'ar'
+          ? `الصورة حجمها ${size} ميجا، والحد الأقصى ${MAX_UPLOAD_MB} ميجا. صغّرها وجرّب تاني.`
+          : `This image is ${size} MB and the limit is ${MAX_UPLOAD_MB} MB. Make it smaller and try again.`
+      );
+      return;
+    }
     setUploading(true);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -74,9 +94,10 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
         aspectRatio: '16:9',
         tags: ['upload'],
       });
+    } catch {
+      onNotice(lang === 'ar' ? 'مش قادرين نقرا الملف ده. جرّب ملف تاني.' : 'This file could not be read. Try another one.');
     } finally {
       setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -88,7 +109,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 15);
-    await onAddAsset({
+    const added = await onAddAsset({
       title: title.trim().slice(0, 120),
       url: url.trim().slice(0, 500),
       type,
@@ -96,6 +117,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
       aspectRatio: aspectRatio.slice(0, 20),
       tags,
     });
+    if (!added) return;
     setTitle('');
     setUrl('');
     setTagsText('');
@@ -113,7 +135,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp,image/gif"
+            accept={UPLOAD_TYPES.join(',')}
             style={{ display: 'none' }}
             onChange={handleFileChange}
           />

@@ -23,7 +23,7 @@ import {
   type SocialPost,
 } from '../types/social';
 import { clearComposerDraft, loadComposerDraft, storeComposerDraft } from '../lib/composerDraft';
-import { buildCaption, canDeliver, parseHashtags } from '../lib/publishing';
+import { buildCaption, canDeliver, parseHashtags, templateNotice, type AiReason } from '../lib/publishing';
 import { PlatformBadge, PlatformIcon } from './PlatformBadge';
 
 interface ComposerViewProps {
@@ -63,6 +63,7 @@ interface ComposerViewProps {
     content: string;
     firstComment: string;
     hashtags: string[];
+    templateReason?: AiReason;
   } | null>;
 }
 
@@ -111,6 +112,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   // AI Studio State
   const [aiTopic, setAiTopic] = useState('');
   const [aiTone, setAiTone] = useState<'engaging' | 'professional' | 'promotional' | 'educational' | 'viral'>('engaging');
+  const [templateReason, setTemplateReason] = useState<AiReason | null>(null);
   const [aiLang, setAiLang] = useState<'ar' | 'en' | 'bilingual'>(lang === 'ar' ? 'ar' : 'en');
   const [aiBusy, setAiBusy] = useState(false);
 
@@ -207,6 +209,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
   const handleGenerate = async () => {
     if (!aiTopic.trim()) return;
+    setTemplateReason(null);
     setAiBusy(true);
     try {
       const result = await onGenerateAI({
@@ -220,6 +223,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         setContent(result.content);
         setFirstComment(result.firstComment);
         setHashtagsText(result.hashtags.join(' '));
+        setTemplateReason(result.templateReason || null);
       }
     } finally {
       setAiBusy(false);
@@ -364,6 +368,11 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   {aiBusy ? '...' : t.actions.generateAI}
                 </button>
               </div>
+              {templateReason ? (
+                <p id="ai-template-notice" role="status" className="ai-notice">
+                  {templateNotice(templateReason, lang)}
+                </p>
+              ) : null}
             </div>
           </section>
 
@@ -821,13 +830,13 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Heart size={14} /> 1.4K
+                  <Heart size={14} /> {lang === 'ar' ? 'إعجاب' : 'Like'}
                 </span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <MessageCircle size={14} /> 128
+                  <MessageCircle size={14} /> {lang === 'ar' ? 'تعليق' : 'Comment'}
                 </span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Share2 size={14} /> 245
+                  <Share2 size={14} /> {lang === 'ar' ? 'مشاركة' : 'Share'}
                 </span>
               </div>
             </div>

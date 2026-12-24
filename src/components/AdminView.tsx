@@ -4,6 +4,8 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  Copy,
+  KeyRound,
   Link2,
   Megaphone,
   RefreshCw,
@@ -14,6 +16,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { getApiBaseUrl } from '../lib/capacitorBridge';
+import { publishErrorText } from '../lib/publishing';
 import type { AppSettings, Language, UserProfile } from '../types/social';
 import type { PlatformIntegrationStatus } from './ChannelsView';
 
@@ -30,6 +33,7 @@ interface HealthSnapshot {
   service?: string;
   database?: string;
   geminiEnabled?: boolean;
+  emailEnabled?: boolean;
   schedulerActive?: boolean;
 }
 
@@ -47,6 +51,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [appReleaseVersion, setAppReleaseVersion] = useState<string>('');
   const [runningCron, setRunningCron] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [resetLink, setResetLink] = useState<{ uid: string; url: string } | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>({
     appName: 'Novel Social',
@@ -80,11 +85,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
       if (healthRes) setHealth(healthRes);
       if (versionRes?.version) setAppReleaseVersion(`v${versionRes.version} (build ${versionRes.versionCode || 1})`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to load admin console');
+      onToast(publishErrorText(err, lang, 'Failed to load admin console'));
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [lang, onToast]);
 
   useEffect(() => {
     loadAdminData();
@@ -98,7 +103,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       onSettingsUpdated?.(settings);
       onToast(isAr ? 'تم حفظ إعدادات التطبيق العامة' : 'Global app settings saved');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to save settings');
+      onToast(publishErrorText(err, lang, 'Failed to save settings'));
     } finally {
       setSavingSettings(false);
     }
@@ -113,7 +118,34 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setUsers((prev) => prev.map((u) => (u.uid === uid ? { ...u, ...patch } : u)));
       onToast(isAr ? 'تم تحديث بيانات المستخدم' : 'User updated');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to update user');
+      onToast(publishErrorText(err, lang, 'Failed to update user'));
+    }
+  };
+
+  const handleResetLink = async (u: UserProfile) => {
+    if (
+      !window.confirm(
+        isAr
+          ? `تعمل رابط كلمة مرور جديدة لـ ${u.email}؟\n\nأي حد معاه الرابط يقدر يدخل الحساب، فابعته لصاحبه بس. الرابط شغال 24 ساعة ولمرة واحدة.`
+          : `Create a new password link for ${u.email}?\n\nAnyone with the link can get into the account, so send it only to its owner. It works once, for 24 hours.`
+      )
+    ) {
+      return;
+    }
+    try {
+      const { resetUrl } = await apiRequest<{ resetUrl: string }>(`/api/admin/users/${u.uid}/reset-link`, { method: 'POST' });
+      setResetLink({ uid: u.uid, url: resetUrl });
+    } catch (err) {
+      onToast(publishErrorText(err, lang, 'Could not create the link'));
+    }
+  };
+
+  const copyResetLink = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      onToast(isAr ? 'الرابط اتنسخ' : 'Link copied');
+    } catch {
+      (document.getElementById('admin-reset-link') as HTMLInputElement | null)?.select();
     }
   };
 
@@ -238,6 +270,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <span>{isAr ? 'منصات OAuth المفعّلة' : 'Configured OAuth Platforms'}</span>
               <span className="status-pill status-connected tabular">
                 {configuredOAuthCount} / {integrations.length || 7}
+              </span>
+            </div>
+            <div className="admin-status-row">
+              <span>{isAr ? 'الذكاء الاصطناعي (Gemini)' : 'AI writing (Gemini)'}</span>
+              <span className={`status-pill ${health?.geminiEnabled ? 'status-connected' : 'status-paused'}`}>
+                {health?.geminiEnabled ? (isAr ? 'متفعّل' : 'Enabled') : isAr ? 'مش متفعّل: نصوص جاهزة بس' : 'Off: ready-made text only'}
+              </span>
+            </div>
+            <div className="admin-status-row">
+              <span>{isAr ? 'إيميل نسيت كلمة المرور' : 'Forgot-password email'}</span>
+              <span className={`status-pill ${health?.emailEnabled ? 'status-connected' : 'status-paused'}`}>
+                {health?.emailEnabled ? (isAr ? 'متفعّل' : 'Enabled') : isAr ? 'مش متفعّل: ابعت الرابط بنفسك' : 'Off: send links yourself'}
               </span>
             </div>
             {appReleaseVersion ? (
@@ -368,6 +412,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   <option value="agency">Agency</option>
                 </select>
 
+                {u.role !== 'admin' && u.status !== 'suspended' ? (
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => handleResetLink(u)}>
+                    <KeyRound size={14} /> {isAr ? 'رابط كلمة المرور' : 'Password link'}
+                  </button>
+                ) : null}
+
                 {u.role !== 'admin' ? (
                   <button
                     type="button"
@@ -382,6 +432,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </button>
                 ) : null}
               </div>
+
+              {resetLink?.uid === u.uid ? (
+                <div style={{ flexBasis: '100%', display: 'flex', gap: 8 }}>
+                  <input
+                    id="admin-reset-link"
+                    className="input mono"
+                    dir="ltr"
+                    readOnly
+                    value={resetLink.url}
+                    onFocus={(e) => e.target.select()}
+                    aria-label={isAr ? 'رابط كلمة المرور' : 'Password link'}
+                  />
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => copyResetLink(resetLink.url)}>
+                    <Copy size={14} /> {isAr ? 'نسخ' : 'Copy'}
+                  </button>
+                </div>
+              ) : null}
             </div>
           ))}
         </div>

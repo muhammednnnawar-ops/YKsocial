@@ -8,6 +8,7 @@ import {
   type PlatformId,
 } from '../types/social';
 import { PlatformBadge } from './PlatformBadge';
+import { templateNotice, type AiReason } from '../lib/publishing';
 
 interface InboxViewProps {
   t: TranslationBundle;
@@ -17,7 +18,7 @@ interface InboxViewProps {
   /** Resolves to true once the reply is stored, whether or not it could be sent. */
   onReply: (item: InboxItem, replyText: string) => Promise<boolean>;
   onArchive: (item: InboxItem) => Promise<void>;
-  onSuggestReplies: (item: InboxItem) => Promise<string[]>;
+  onSuggestReplies: (item: InboxItem) => Promise<{ suggestions: string[]; templateReason?: AiReason }>;
   onCreateMessage: (payload: {
     platform: PlatformId;
     type: InboxItem['type'];
@@ -25,7 +26,7 @@ interface InboxViewProps {
     senderHandle: string;
     message: string;
     sentiment: InboxItem['sentiment'];
-  }) => Promise<void>;
+  }) => Promise<boolean>;
 }
 
 export const InboxView: React.FC<InboxViewProps> = ({
@@ -46,6 +47,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const [sending, setSending] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
+  const [templateReason, setTemplateReason] = useState<AiReason | null>(null);
 
   const [showAdd, setShowAdd] = useState(false);
   const [newPlatform, setNewPlatform] = useState<PlatformId>('instagram');
@@ -78,6 +80,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
       if (!(await onReply(activeItem, replyDraft.trim()))) return;
       setReplyDraft('');
       setAiSuggestions([]);
+      setTemplateReason(null);
     } finally {
       setSending(false);
     }
@@ -87,8 +90,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
     if (!activeItem) return;
     setAiLoading(true);
     try {
-      const list = await onSuggestReplies(activeItem);
-      if (list.length) setAiSuggestions(list);
+      const { suggestions, templateReason: reason } = await onSuggestReplies(activeItem);
+      if (!suggestions.length) return;
+      setAiSuggestions(suggestions);
+      setTemplateReason(reason || null);
     } finally {
       setAiLoading(false);
     }
@@ -97,7 +102,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSender.trim() || !newBody.trim()) return;
-    await onCreateMessage({
+    const added = await onCreateMessage({
       platform: newPlatform,
       type: newType,
       senderName: newSender.trim().slice(0, 100),
@@ -105,6 +110,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
       message: newBody.trim().slice(0, 2000),
       sentiment: newSentiment,
     });
+    if (!added) return;
     setNewSender('');
     setNewHandle('');
     setNewBody('');
@@ -191,6 +197,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 onClick={() => {
                   setSelectedId(item.id);
                   setAiSuggestions([]);
+      setTemplateReason(null);
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
@@ -331,6 +338,11 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       </button>
                     ))}
                   </div>
+                  {templateReason ? (
+                    <p id="inbox-template-notice" role="status" className="ai-notice" style={{ marginTop: 8 }}>
+                      {templateNotice(templateReason, lang)}
+                    </p>
+                  ) : null}
                 </div>
 
                 <div style={{ display: 'flex', gap: 8 }}>

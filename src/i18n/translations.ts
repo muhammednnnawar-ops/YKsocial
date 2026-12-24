@@ -35,7 +35,7 @@ export const TRANSLATIONS = {
     },
     actions: {
       newPost: 'منشور جديد',
-      signIn: 'تسجيل الدخول بحساب Google',
+      signIn: 'تسجيل الدخول',
       signOut: 'تسجيل الخروج',
       openInBrowser: 'افتح في المتصفح لتسجيل الدخول',
       loadStarter: 'تهيئة بيانات تجريبية (2 بيزنس)',
@@ -99,7 +99,7 @@ export const TRANSLATIONS = {
     },
     composer: {
       title: 'منشئ المحتوى متعدد المنصات',
-      subtitle: 'صمّم، خصّص، وجدول منشورات البيزنس النشط لـ 6 منصات بضغطة واحدة مع معاينة حية',
+      subtitle: 'صمّم، خصّص، وجدول منشورات البيزنس النشط لـ 7 منصات بضغطة واحدة مع معاينة حية',
       selectPlatforms: 'اختر المنصات المستهدفة',
       postTitle: 'عنوان الحملة أو المنشور',
       postTitlePlaceholder: 'مثال: إطلاق مجموعة الصيف الجديدة 2026',
@@ -289,7 +289,7 @@ export const TRANSLATIONS = {
     },
     actions: {
       newPost: 'New Post',
-      signIn: 'Sign in with Google',
+      signIn: 'Sign in',
       signOut: 'Sign Out',
       openInBrowser: 'Open in Browser to Sign In',
       loadStarter: 'Load Starter Pack (2 Businesses)',
@@ -353,7 +353,7 @@ export const TRANSLATIONS = {
     },
     composer: {
       title: 'Multi-Platform Post Composer',
-      subtitle: 'Craft, preview, and publish tailored content across all 6 channels for the active business',
+      subtitle: 'Craft, preview, and publish tailored content across all 7 channels for the active business',
       selectPlatforms: 'Target Platforms',
       postTitle: 'Campaign / Post Title',
       postTitlePlaceholder: 'e.g. Summer 2026 Product Launch',

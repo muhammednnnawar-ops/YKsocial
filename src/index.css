@@ -1151,6 +1151,16 @@ select {
   color: var(--danger);
 }
 
+.ai-notice {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .auth-alert-success {
   background: var(--emerald-soft);
   color: var(--emerald);
@@ -1265,6 +1275,17 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+}
+
+.landing-nav .brand-title {
+  white-space: nowrap;
+}
+
+/* The hero right below has the same button */
+@media (max-width: 420px) {
+  #landing-signup-btn {
+    display: none;
+  }
 }
 
 .landing-nav-links {
@@ -1525,7 +1546,9 @@ select {
     flex-shrink: 0;
   }
   .topbar-signin-label,
-  .landing-hide-xs {
+  .landing-hide-xs,
+  .landing-nav .brand-sub,
+  .landing-nav-actions .btn svg {
     display: none;
   }
   .biz-switcher-select {

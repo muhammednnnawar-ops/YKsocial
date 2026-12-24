@@ -242,6 +242,9 @@ async function initDatabase() {
       'team_members ADD COLUMN user_id VARCHAR(64)',
       'team_members ADD COLUMN invite_hash VARCHAR(64)',
       'team_members ADD COLUMN invite_expires_at VARCHAR(40)',
+      'users ADD COLUMN reset_hash VARCHAR(64)',
+      'users ADD COLUMN reset_expires_at VARCHAR(40)',
+      'users ADD COLUMN sessions_valid_from BIGINT NOT NULL DEFAULT 0',
     ]) {
       try {
         await pool.query(`ALTER TABLE ${column}`);
@@ -635,10 +638,11 @@ function getJwtSecret() {
   return process.env.JWT_SECRET || process.env.TOKEN_ENCRYPTION_KEY;
 }
 
-function signJwt(payload, expiresInSec = 60 * 60 * 24 * 30) {
+const SESSION_SECONDS = 60 * 60 * 24 * 30;
+function signJwt(payload, expiresInSec = SESSION_SECONDS) {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const exp = Math.floor(Date.now() / 1000) + expiresInSec;
-  const body = Buffer.from(JSON.stringify({ ...payload, exp })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ ...payload, issuedAt: Date.now(), exp })).toString('base64url');
   const sig = crypto.createHmac('sha256', getJwtSecret()).update(`${header}.${body}`).digest('base64url');
   return `${header}.${body}.${sig}`;
 }
@@ -653,6 +657,10 @@ function verifyJwt(token) {
   if (!payload?.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
   return payload;
 }
+
+// Changing the password ends every session that started before it. Older tokens carry no issuedAt.
+const isSessionRevoked = (decoded, row) =>
+  (decoded.issuedAt || (decoded.exp - SESSION_SECONDS) * 1000) < Number(row.sessions_valid_from || 0);
 
 function getAppBaseUrl(req) {
   if (process.env.APP_BASE_URL) return process.env.APP_BASE_URL.replace(/\/$/, '');
@@ -698,6 +706,7 @@ async function requireAuth(req, res, next) {
     );
     if (!rows.length) return res.status(401).json({ error: 'Account not found' });
     const user = rows[0];
+    if (isSessionRevoked(decoded, user)) return res.status(401).json({ error: 'Invalid or expired session token' });
     if (user.status === 'suspended') {
       return res.status(403).json({ error: 'Account is suspended' });
     }
@@ -787,6 +796,7 @@ app.get('/api/health', async (_req, res) => {
     database: dbReady ? 'mysql' : 'error',
     dbError: dbReady ? undefined : dbError,
     geminiEnabled: Boolean(process.env.GEMINI_API_KEY),
+    emailEnabled: canSendEmail(),
     schedulerActive: process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false',
     timestamp: new Date().toISOString(),
   });
@@ -918,6 +928,103 @@ app.post('/api/auth/login', async (req, res) => {
   } catch (err) {
     console.error('Login error:', err);
     res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+// ---------- Forgotten password ----------
+const RESET_EMAIL_MS = 60 * 60_000;
+const RESET_ADMIN_MS = 24 * 60 * 60_000;
+const hashResetToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+
+// The link in an email must come from the settings, never from the request headers
+const canSendEmail = () => Boolean(process.env.SMTP_HOST && process.env.SMTP_FROM && process.env.APP_BASE_URL);
+
+async function sendEmail(to, subject, text) {
+  // Loaded on first use, so the app still starts if the package is missing
+  const { default: nodemailer } = await import('nodemailer');
+  const port = Number(process.env.SMTP_PORT) || 587;
+  const transport = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure: port === 465,
+    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD || '' } : undefined,
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 30_000,
+  });
+  await transport.sendMail({
+    from: { name: 'Novel Social', address: process.env.SMTP_FROM },
+    to: { name: '', address: to },
+    subject,
+    text,
+  });
+}
+
+// A new link replaces the previous one. The token sits after #, so it never reaches server logs.
+async function createResetLink(userId, lifetimeMs, baseUrl) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  await pool.query('UPDATE users SET reset_hash = ?, reset_expires_at = ? WHERE id = ?', [
+    hashResetToken(token),
+    new Date(Date.now() + lifetimeMs).toISOString(),
+    userId,
+  ]);
+  return `${baseUrl}/#reset=${token}`;
+}
+
+app.post('/api/auth/forgot', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 190);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Invalid email address', code: 'auth/invalid-email' });
+  }
+  if (!canSendEmail()) {
+    return res.status(503).json({ error: 'Email is not set up. Ask the app administrator for a reset link.', code: 'auth/reset-unavailable' });
+  }
+  const ip = getClientIp(req);
+  const limited = [
+    isRateLimited(`forgot:${email}`, 3, AUTH_WINDOW_MS),
+    ip ? isRateLimited(`forgot-ip:${ip}`, 20, AUTH_WINDOW_MS) : false,
+  ].some(Boolean);
+  if (limited) return tooManyAttempts(res);
+  // The same answer for every address, so nobody can find out who has an account
+  res.json({ ok: true });
+
+  try {
+    const [rows] = await pool.query("SELECT id, email FROM users WHERE email = ? AND status = 'active' LIMIT 1", [email]);
+    // fb_<id> addresses are placeholders for Facebook accounts, not real mailboxes
+    if (!rows.length || /^fb_\d+@novelallin\.com$/.test(email)) return;
+    const link = await createResetLink(rows[0].id, RESET_EMAIL_MS, getAppBaseUrl(req));
+    await sendEmail(
+      rows[0].email,
+      'تغيير كلمة المرور | Reset your password',
+      `افتح الرابط ده لاختيار كلمة مرور جديدة. الرابط شغال لمدة ساعة ولمرة واحدة:\n${link}\n\nلو مش إنت اللي طلبت، تجاهل الرسالة وكلمة المرور هتفضل زي ما هي.\n\nOpen this link to choose a new password. It works once, for one hour:\n${link}\n\nIf you did not ask for this, ignore this email and your password stays the same.\n`
+    );
+  } catch (err) {
+    console.error('Reset email failed:', err?.message || err);
+  }
+});
+
+app.post('/api/auth/reset', async (req, res) => {
+  try {
+    if (!dbReady) await initDatabase();
+    const { token = '', password = '' } = req.body || {};
+    const ip = getClientIp(req);
+    if (ip && isRateLimited(`reset:${ip}`, 20, AUTH_WINDOW_MS)) return tooManyAttempts(res);
+    if (String(password).length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters', code: 'auth/weak-password' });
+    }
+    const now = new Date();
+    const [result] = await pool.query(
+      `UPDATE users SET password_hash = ?, sessions_valid_from = ?, reset_hash = NULL, reset_expires_at = NULL
+       WHERE reset_hash = ? AND reset_expires_at > ? AND status = 'active'`,
+      [hashPassword(String(password)), now.getTime(), hashResetToken(token), now.toISOString()]
+    );
+    if (!result.affectedRows) {
+      return res.status(400).json({ error: 'This reset link is invalid or has expired', code: 'auth/reset-invalid' });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Password reset error:', err);
+    res.status(500).json({ error: 'Could not change the password' });
   }
 });
 
@@ -1730,7 +1837,7 @@ app.post('/api/seed', requireAuth, can('owner'), async (req, res) => {
 
     await pool.query(
       `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_type, hashtags_json, campaign, metrics_json, created_at, updated_at)
-       VALUES (?, ?, ?, 'إطلاق حملة Novel Social الجديدة', 'فكرة واحدة، ست منصات تتنفّس معها — حضور رقمي له اتجاه واضح.', ?, 'scheduled', ?, 'none', ?, 'Launch', ?, ?, ?)`,
+       VALUES (?, ?, ?, 'إطلاق حملة Novel Social الجديدة', 'فكرة واحدة، سبع منصات تتنفّس معها، وحضور رقمي له اتجاه واضح.', ?, 'scheduled', ?, 'none', ?, 'Launch', ?, ?, ?)`,
       [newId('post_'), uid, biz1, JSON.stringify(['facebook', 'instagram', 'tiktok']), tomorrow, JSON.stringify(['#NovelSocial', '#Novel']), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
     );
 
@@ -2603,8 +2710,9 @@ app.post('/api/cron/publish-due', async (req, res) => {
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
     const decoded = verifyJwt(authHeader.slice(7).trim());
-    if (decoded?.uid) {
-      const publishedIds = await runDueScheduledPosts(decoded.role === 'admin' ? null : decoded.uid);
+    const [rows] = decoded?.uid ? await pool.query("SELECT * FROM users WHERE id = ? AND status = 'active'", [decoded.uid]) : [[]];
+    if (rows.length && !isSessionRevoked(decoded, rows[0])) {
+      const publishedIds = await runDueScheduledPosts(rows[0].role === 'admin' ? null : rows[0].id);
       return res.json({ ok: true, publishedCount: publishedIds.length, publishedIds });
     }
   }
@@ -2627,30 +2735,49 @@ async function getActiveGeminiModel() {
   return process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 }
 
+// Returns null when Gemini did not give a usable answer
 async function generateWithGemini(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
-  const model = await getActiveGeminiModel();
-  const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: promptText }] }],
-      generationConfig: { temperature: 0.7, responseMimeType: 'application/json' },
-    }),
-  });
-  if (!resp.ok) return null;
-  const data = await resp.json();
-  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  return raw ? safeJsonParse(raw, null) : null;
+  try {
+    const model = await getActiveGeminiModel();
+    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: promptText }] }],
+        generationConfig: { temperature: 0.7, responseMimeType: 'application/json' },
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!resp.ok) {
+      console.error('Gemini request failed:', resp.status);
+      return null;
+    }
+    const data = await resp.json();
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    return raw ? safeJsonParse(raw, null) : null;
+  } catch (err) {
+    console.error('Gemini request failed:', err?.name || 'error');
+    return null;
+  }
 }
+
+// Why the answer is ready-made text instead of AI
+const templateReason = () => (process.env.GEMINI_API_KEY ? 'failed' : 'not-configured');
+
+const POST_LANGUAGES = {
+  ar: 'Arabic',
+  en: 'English',
+  bilingual: 'both Arabic and English (content and firstComment: the full Arabic text first, then a blank line, then the full English text)',
+};
 
 app.post('/api/ai/generate', requireAuth, async (req, res) => {
   const { topic = '', language = 'ar', tone = 'professional', platforms = ['instagram'], businessName = 'Novel Social' } = req.body || {};
   if (!String(topic).trim()) return res.status(400).json({ error: 'Topic is required' });
   if (process.env.GEMINI_API_KEY) {
     const ai = await generateWithGemini(
-      `You are a senior social media strategist for "${businessName}". Write a ${tone} post in ${language === 'ar' ? 'Arabic' : 'English'} about: "${topic}". Platforms: ${platforms.join(', ')}. Return JSON: {"title": string, "content": string, "firstComment": string, "hashtags": string[]}.`
+      `You are a senior social media strategist for "${businessName}". Write a ${tone} post in ${POST_LANGUAGES[language] || POST_LANGUAGES.en} about: "${topic}". Platforms: ${platforms.join(', ')}. Return JSON: {"title": string, "content": string, "firstComment": string, "hashtags": string[]}.`
     );
     if (ai?.content) {
       return res.json({
@@ -2662,15 +2789,19 @@ app.post('/api/ai/generate', requireAuth, async (req, res) => {
       });
     }
   }
-  const isAr = language === 'ar';
+  const isAr = language !== 'en';
+  const inLanguage = (ar, en, separator) => (language === 'bilingual' ? `${ar}${separator}${en}` : isAr ? ar : en);
   res.json({
     title: isAr ? `حملة: ${String(topic).slice(0, 80)}` : `Campaign: ${String(topic).slice(0, 80)}`,
-    content: isAr
-      ? `${topic}\n\nاكتشف التفاصيل الكاملة مع ${businessName} وشاركنا رأيك في التعليقات!`
-      : `${topic}\n\nExplore the full story with ${businessName} and share your thoughts below!`,
-    firstComment: isAr ? 'راسلنا في الخاص للتفاصيل الكاملة.' : 'DM us for full details.',
+    content: `${topic}\n\n${inLanguage(
+      `اكتشف التفاصيل الكاملة مع ${businessName} وشاركنا رأيك في التعليقات!`,
+      `Explore the full story with ${businessName} and share your thoughts below!`,
+      '\n\n'
+    )}`,
+    firstComment: inLanguage('راسلنا في الخاص للتفاصيل الكاملة.', 'DM us for full details.', '\n'),
     hashtags: ['#NovelSocial', '#DigitalMarketing', '#Growth'],
     provider: 'template',
+    reason: templateReason(),
   });
 });
 
@@ -2692,6 +2823,7 @@ app.post('/api/ai/reply-suggest', requireAuth, async (req, res) => {
       ? ['أهلاً بك! يسعدنا مساعدتك، تواصل معنا في الخاص لنرسل لك كل التفاصيل فوراً.', 'شكراً لتواصلك مع فريقنا! سنرد عليك بكافة التفاصيل خلال لحظات.', 'نقدّر اهتمامك! يمكنك إرسال رقم التواصل وسيتواصل معك المختص مباشرة.']
       : ['Hi there! We would love to help — please DM us for all the details.', 'Thanks for reaching out! Our team will share the full info right away.', 'Appreciate your interest! Let us know how we can assist you further.'],
     provider: 'template',
+    reason: templateReason(),
   });
 });
 
@@ -2741,6 +2873,16 @@ app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =>
     await pool.query('UPDATE users SET role = ? WHERE id = ?', [role, req.params.id]);
   }
   res.json({ ok: true });
+});
+
+// For users who cannot receive the email: the admin passes the link on
+app.post('/api/admin/users/:id/reset-link', requireAuth, requireAdmin, async (req, res) => {
+  const [rows] = await pool.query("SELECT id, role FROM users WHERE id = ? AND status = 'active' LIMIT 1", [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Account not found' });
+  if (rows[0].role === 'admin') {
+    return res.status(403).json({ error: 'Reset links are not available for admin accounts', code: 'admin/no-reset' });
+  }
+  res.json({ resetUrl: await createResetLink(rows[0].id, RESET_ADMIN_MS, getAppBaseUrl(req)) });
 });
 
 app.put('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
