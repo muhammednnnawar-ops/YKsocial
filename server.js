@@ -1365,13 +1365,26 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
         storedPayload.access_token = userAccessToken;
         if (llData.expires_in) storedPayload.expires_in = llData.expires_in;
 
-        const pagesUrl = `https://graph.facebook.com/v21.0/me/accounts?${new URLSearchParams({
-          fields: 'id,name,access_token,fan_count,instagram_business_account{id,username,name,followers_count}',
+        const pageFields = 'id,name,access_token,fan_count,instagram_business_account{id,username,name,followers_count},connected_instagram_account{id,username,name,followers_count}';
+        const pagesMap = new Map();
+        let nextPagesUrl = `https://graph.facebook.com/v21.0/me/accounts?${new URLSearchParams({
+          fields: pageFields,
+          limit: '100',
           access_token: userAccessToken,
         }).toString()}`;
-        const pagesResp = await fetch(pagesUrl);
-        const pagesJson = await pagesResp.json().catch(() => ({}));
-        const pages = Array.isArray(pagesJson.data) ? pagesJson.data : [];
+
+        for (let pageLoop = 0; pageLoop < 5 && nextPagesUrl; pageLoop++) {
+          const pagesResp = await fetch(nextPagesUrl);
+          const pagesJson = await pagesResp.json().catch(() => ({}));
+          if (Array.isArray(pagesJson.data)) {
+            for (const p of pagesJson.data) {
+              if (p?.id && !pagesMap.has(p.id)) pagesMap.set(p.id, p);
+            }
+          }
+          nextPagesUrl = pagesJson?.paging?.next || '';
+        }
+
+        const pages = Array.from(pagesMap.values());
         storedPayload.pages = pages;
 
         for (const page of pages) {
@@ -1384,9 +1397,9 @@ app.get('/api/oauth/:platform/callback', async (req, res) => {
                ON DUPLICATE KEY UPDATE business_id=VALUES(business_id), display_name=VALUES(display_name), followers_count=VALUES(followers_count), status='connected', oauth_connected=1, updated_at=VALUES(updated_at)`,
               [fbId, state.uid, state.businessId || '', handle.slice(0, 80), String(page.name).slice(0, 100), Number(page.fan_count) || 0, now, now]
             );
-            importedCount += 1;
+            if (platform === 'facebook') importedCount += 1;
           }
-          const ig = page.instagram_business_account;
+          const ig = page.instagram_business_account || page.connected_instagram_account;
           if (ig?.id) {
             const igId = `ig_${state.uid}_${ig.id}`;
             await pool.query(
@@ -1548,10 +1561,10 @@ async function executePublishPost(postId, expectedOwnerId = null) {
             mode = 'meta-graph-live';
           }
         } else if (platform === 'instagram') {
-          const pageWithIg = pages.find((p) => p.instagram_business_account?.id);
+          const pageWithIg = pages.find((p) => (p.instagram_business_account || p.connected_instagram_account)?.id);
           const isPublicImage = post.media_url && /^https:\/\//i.test(post.media_url);
           if (pageWithIg && isPublicImage) {
-            const igId = pageWithIg.instagram_business_account.id;
+            const igId = (pageWithIg.instagram_business_account || pageWithIg.connected_instagram_account).id;
             const cResp = await fetch(`https://graph.facebook.com/v21.0/${igId}/media`, {
               method: 'POST',
               body: new URLSearchParams({ image_url: post.media_url, caption: captionWithTags, access_token: pageWithIg.access_token }),
