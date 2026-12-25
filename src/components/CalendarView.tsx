@@ -5,9 +5,11 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   Edit3,
   ExternalLink,
+  Layers,
   List,
   PauseCircle,
   PlayCircle,
@@ -23,6 +25,7 @@ import {
   type Business,
   type Language,
   type PlatformId,
+  type QueueSlot,
   type SocialPost,
 } from '../types/social';
 import { canEdit, canPublish } from '../lib/publishing';
@@ -43,6 +46,8 @@ interface CalendarViewProps {
   onListApprovalLinks?: () => Promise<ApprovalLink[]>;
   onCreateApprovalLink?: (payload: { businessId?: string; title: string; expiresInDays: number }) => Promise<ApprovalLink | null>;
   onRevokeApprovalLink?: (id: string) => Promise<void>;
+  onLoadQueueSlots?: () => Promise<{ slots: QueueSlot[]; nextSlots: string[] } | null>;
+  onSaveQueueSlots?: (slots: QueueSlot[]) => Promise<{ slots: QueueSlot[]; nextSlots: string[] } | null>;
   mayEdit: boolean;
   mayPublish: boolean;
   publishingId: string | null;
@@ -62,6 +67,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onListApprovalLinks,
   onCreateApprovalLink,
   onRevokeApprovalLink,
+  onLoadQueueSlots,
+  onSaveQueueSlots,
   mayEdit,
   mayPublish,
   publishingId,
@@ -90,6 +97,62 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [creatingLink, setCreatingLink] = useState(false);
   const [freshUrl, setFreshUrl] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  // Smart Content Queue modal state
+  const [queueModalOpen, setQueueModalOpen] = useState(false);
+  const [queueSlots, setQueueSlots] = useState<QueueSlot[]>([]);
+  const [upcomingQueueIso, setUpcomingQueueIso] = useState<string[]>([]);
+  const [newSlotDay, setNewSlotDay] = useState(0);
+  const [newSlotTime, setNewSlotTime] = useState('20:00');
+  const [savingQueue, setSavingQueue] = useState(false);
+
+  const openQueueModal = async () => {
+    setQueueModalOpen(true);
+    if (onLoadQueueSlots) {
+      const res = await onLoadQueueSlots();
+      if (res) {
+        setQueueSlots(res.slots || []);
+        setUpcomingQueueIso(res.nextSlots || []);
+      }
+    }
+  };
+
+  const addQueueSlot = () => {
+    if (queueSlots.some((s) => s.dayOfWeek === newSlotDay && s.timeHhmm === newSlotTime)) return;
+    setQueueSlots((prev) =>
+      [...prev, { dayOfWeek: newSlotDay, timeHhmm: newSlotTime, enabled: true }].sort(
+        (a, b) => a.dayOfWeek - b.dayOfWeek || a.timeHhmm.localeCompare(b.timeHhmm)
+      )
+    );
+  };
+
+  const applyQueuePreset = (preset: 'peak3' | 'daily' | 'weekdays') => {
+    if (preset === 'peak3') {
+      setQueueSlots([
+        { dayOfWeek: 0, timeHhmm: '20:00', enabled: true },
+        { dayOfWeek: 2, timeHhmm: '20:00', enabled: true },
+        { dayOfWeek: 4, timeHhmm: '20:00', enabled: true },
+      ]);
+    } else if (preset === 'daily') {
+      setQueueSlots([0, 1, 2, 3, 4, 5, 6].map((d) => ({ dayOfWeek: d, timeHhmm: '20:00', enabled: true })));
+    } else {
+      setQueueSlots([0, 1, 2, 3, 4].map((d) => ({ dayOfWeek: d, timeHhmm: '13:00', enabled: true })));
+    }
+  };
+
+  const handleSaveQueue = async () => {
+    if (!onSaveQueueSlots) return;
+    setSavingQueue(true);
+    try {
+      const res = await onSaveQueueSlots(queueSlots);
+      if (res) {
+        setQueueSlots(res.slots || []);
+        setUpcomingQueueIso(res.nextSlots || []);
+      }
+    } finally {
+      setSavingQueue(false);
+    }
+  };
 
   const openReviewModal = async () => {
     setReviewModalOpen(true);
@@ -224,6 +287,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <p className="page-subtitle">{t.calendar.subtitle}</p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {mayPublish && onSaveQueueSlots ? (
+            <button id="calendar-queue-settings-btn" className="btn btn-secondary btn-sm" onClick={openQueueModal}>
+              <Layers size={14} /> {isAr ? 'إعدادات الـ Queue' : 'Queue Schedule'}
+            </button>
+          ) : null}
           {mayPublish && onCreateApprovalLink ? (
             <button id="calendar-client-review-btn" className="btn btn-secondary btn-sm" onClick={openReviewModal}>
               <Share2 size={14} /> {isAr ? 'رابط موافقة للعميل' : 'Client Approval Link'}
@@ -731,6 +799,157 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setReviewModalOpen(false)}>
                 {isAr ? 'إغلاق' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {queueModalOpen ? (
+        <div className="modal-backdrop" onClick={() => setQueueModalOpen(false)}>
+          <div className="modal-card" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ marginBottom: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 17, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Layers size={17} style={{ color: 'var(--accent)' }} />
+                {isAr ? 'مواعيد قائمة النشر الذكية (Smart Queue)' : 'Smart Content Queue Schedule'}
+              </h3>
+              <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                {isAr
+                  ? 'حدد أوقات النشر الثابتة للبيزنس، وفي المحرر اضغط «أضف للـ Queue» لجدولة المنشور تلقائياً في أقرب خانة فاضية بدون تعارض.'
+                  : 'Define recurring weekly slots for this business. Clicking "Add to Queue" in the Composer automatically picks the next open slot without collisions.'}
+              </p>
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+              <button type="button" className="btn btn-subtle btn-sm" onClick={() => applyQueuePreset('peak3')}>
+                {isAr ? 'ذروة 3 مرات/أسبوع (8 م)' : '3x/wk Peak (20:00)'}
+              </button>
+              <button type="button" className="btn btn-subtle btn-sm" onClick={() => applyQueuePreset('daily')}>
+                {isAr ? 'يومياً 8:00 مساءً' : 'Daily 20:00'}
+              </button>
+              <button type="button" className="btn btn-subtle btn-sm" onClick={() => applyQueuePreset('weekdays')}>
+                {isAr ? 'أيام العمل 1:00 ظهراً' : 'Weekdays 13:00'}
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 14 }}>
+              <label className="field" style={{ flex: 1, minWidth: 140 }}>
+                <span className="field-label">{isAr ? 'اليوم' : 'Day'}</span>
+                <select
+                  className="select"
+                  value={newSlotDay}
+                  onChange={(e) => setNewSlotDay(Number(e.target.value))}
+                >
+                  {(isAr
+                    ? ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت']
+                    : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+                  ).map((label, idx) => (
+                    <option key={idx} value={idx}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field" style={{ width: 130 }}>
+                <span className="field-label">{isAr ? 'الوقت' : 'Time'}</span>
+                <input
+                  type="time"
+                  className="input mono"
+                  value={newSlotTime}
+                  onChange={(e) => setNewSlotTime(e.target.value)}
+                />
+              </label>
+              <button type="button" className="btn btn-secondary" onClick={addQueueSlot}>
+                <Plus size={14} /> {isAr ? 'إضافة خانة' : 'Add Slot'}
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 200, overflowY: 'auto', marginBottom: 14 }}>
+              {queueSlots.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '10px 12px', background: 'var(--bg-subtle)', borderRadius: 8 }}>
+                  {isAr ? 'لا توجد مواعيد محددة بعد — اختر أحد القوالب السريعة أو أضف خانة.' : 'No slots configured yet — pick a preset or add a slot.'}
+                </div>
+              ) : (
+                queueSlots.map((slot, idx) => {
+                  const dayLabels = isAr
+                    ? ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت']
+                    : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+                  return (
+                    <div
+                      key={`${slot.dayOfWeek}-${slot.timeHhmm}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        background: 'var(--bg-subtle)',
+                        fontSize: 13,
+                      }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Clock size={13} style={{ color: 'var(--accent)' }} />
+                        <strong>{dayLabels[slot.dayOfWeek] || slot.dayOfWeek}</strong>
+                        <span className="mono">{slot.timeHhmm}</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-danger-soft btn-sm"
+                        onClick={() => setQueueSlots((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {upcomingQueueIso.length > 0 ? (
+              <div style={{ marginBottom: 14, padding: '10px 12px', borderRadius: 10, background: 'var(--accent-soft)' }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)', marginBottom: 6 }}>
+                  {isAr ? 'أقرب المواعيد الفاضية القادمة:' : 'Next Open Queue Slots:'}
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {upcomingQueueIso.slice(0, 4).map((iso) => (
+                    <span
+                      key={iso}
+                      className="mono"
+                      style={{
+                        fontSize: 11.5,
+                        padding: '3px 8px',
+                        borderRadius: 6,
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      {new Date(iso).toLocaleString(isAr ? 'ar-EG' : 'en-US', {
+                        weekday: 'short',
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setQueueModalOpen(false)}>
+                {isAr ? 'إغلاق' : 'Close'}
+              </button>
+              <button
+                id="save-queue-slots-btn"
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={savingQueue}
+                onClick={handleSaveQueue}
+              >
+                <Check size={14} />
+                {savingQueue ? '...' : isAr ? 'حفظ جدول الـ Queue' : 'Save Queue Schedule'}
               </button>
             </div>
           </div>

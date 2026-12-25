@@ -2,8 +2,8 @@ import { ApiError } from './api';
 import type { Language, PlatformId, PublishResult, SocialAccount, SocialPost } from '../types/social';
 import { PLATFORMS } from '../types/social';
 
-/** Platforms the server posts to directly. The others go through the channel's webhook. */
-export const DIRECT_PUBLISH_PLATFORMS: PlatformId[] = ['facebook', 'instagram'];
+/** Platforms the server posts to directly via OAuth APIs. Snapchat publishes via webhook. */
+export const DIRECT_PUBLISH_PLATFORMS: PlatformId[] = ['facebook', 'instagram', 'x', 'linkedin', 'tiktok', 'youtube'];
 
 export interface PublishResponse {
   ok: boolean;
@@ -43,6 +43,7 @@ const RESULT_TEXT: Record<string, [string, string]> = {
   webhook_failed: ['رابط الـ Webhook رفض الطلب أو مش شغال', 'The webhook refused the request or is not reachable'],
   too_long: ['النص مع الهاشتاجات أطول من المسموح', 'Text plus hashtags is over the limit'],
   media_required: ['إنستجرام محتاج صورة أو فيديو', 'Instagram needs an image or a video'],
+  video_required: ['المنصة دي بتحتاج رابط فيديو عام (MP4/MOV)', 'This platform requires a public video URL'],
   media_not_public: ['رابط الصورة أو الفيديو لازم يكون HTTPS ومتاح للكل', 'The media link must be a public HTTPS address'],
   media_rejected: ['المنصة رفضت الصورة أو الفيديو', 'The platform rejected the media'],
   media_timeout: ['المنصة اتأخرت في تجهيز الفيديو، جرّب تاني', 'The platform took too long to process the media. Try again'],

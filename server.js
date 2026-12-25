@@ -11,6 +11,7 @@ import { registerApprovalRoutes } from './server/routes/approvals.js';
 import { registerAuthRoutes } from './server/routes/auth.js';
 import { registerOAuthRoutes } from './server/routes/oauth.js';
 import { registerPublishingRoutes } from './server/routes/publishing.js';
+import { registerQueueRoutes } from './server/routes/queue.js';
 import { registerWorkspaceRoutes } from './server/routes/workspace.js';
 
 initDatabase();
@@ -118,6 +119,7 @@ registerWorkspaceRoutes(app);
 registerOAuthRoutes(app);
 registerPublishingRoutes(app);
 registerApprovalRoutes(app);
+registerQueueRoutes(app);
 registerAiRoutes(app);
 registerAdminRoutes(app);
 

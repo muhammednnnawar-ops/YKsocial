@@ -121,4 +121,55 @@ export function registerAiRoutes(app) {
         ];
     res.json({ summary, recommendations, provider: 'template', reason: templateReason() });
   });
+
+  app.post('/api/ai/rewrite-platform', requireAuth, async (req, res) => {
+    const {
+      content = '',
+      platform = 'x',
+      language = 'ar',
+      businessName = 'Novel Social',
+      brandVoice = '',
+    } = req.body || {};
+    const sourceText = String(content || '').trim();
+    if (!sourceText) return res.status(400).json({ error: 'Content is required' });
+
+    const limitMap = { facebook: 4000, instagram: 2000, tiktok: 1500, x: 255, linkedin: 2600, youtube: 4000, snapchat: 220 };
+    const maxChars = limitMap[platform] || 2000;
+    const styleGuide = {
+      x: 'Ultra-punchy, conversational, under 240 characters, no fluff.',
+      linkedin: 'Executive, structured with short line breaks, insightful takeaway + subtle CTA.',
+      instagram: 'Engaging hook on line 1, visual storytelling, clear question/CTA at the end.',
+      facebook: 'Warm, community-driven, easy to read and share.',
+      tiktok: 'Short energetic hook for video viewers + strong CTA to comment/save.',
+      youtube: 'SEO-friendly video description with clear hook and call to subscribe.',
+      snapchat: 'Super short, urgent, casual micro-caption under 200 characters.',
+    }[platform] || 'Clean, engaging social media copy.';
+
+    if (process.env.GEMINI_API_KEY) {
+      const voiceClause = brandVoice ? ` Brand voice: "${String(brandVoice).slice(0, 200)}".` : '';
+      const ai = await generateWithGemini(
+        `Adapt this social media caption for ${platform} (strictly max ${maxChars} characters) for "${businessName}".${voiceClause} Style: ${styleGuide} Language: ${POST_LANGUAGES[language] || POST_LANGUAGES.en}. Source caption: "${sourceText.slice(0, 3500)}". Return JSON: {"content": string}.`
+      );
+      if (ai?.content) {
+        return res.json({ content: String(ai.content).trim().slice(0, maxChars), provider: 'gemini' });
+      }
+    }
+
+    // Smart deterministic platform-tailored adaptation fallback
+    let adapted = sourceText;
+    if (platform === 'x' || platform === 'snapchat') {
+      const firstSentence = sourceText.split(/(?<=[.!؟\n])\s+/)[0] || sourceText;
+      adapted = firstSentence.length <= maxChars ? firstSentence : `${sourceText.slice(0, maxChars - 1).trim()}…`;
+    } else if (platform === 'linkedin') {
+      const prefix = language === 'ar' ? `رؤية من ${businessName}:\n\n` : `Insight from ${businessName}:\n\n`;
+      const suffix = language === 'ar' ? '\n\nما رأيك في هذه الخطوة؟ شاركنا تجربتك في التعليقات.' : '\n\nWhat is your take? Share your thoughts below.';
+      adapted = `${prefix}${sourceText}${suffix}`.slice(0, maxChars);
+    } else if (platform === 'tiktok') {
+      const suffix = language === 'ar' ? '\n\nاحفظ الفيديو وشاركنا رأيك 👇' : '\n\nSave this & drop your thoughts 👇';
+      adapted = `${sourceText.slice(0, Math.max(80, maxChars - suffix.length))}${suffix}`;
+    } else {
+      adapted = sourceText.slice(0, maxChars);
+    }
+    res.json({ content: adapted, provider: 'template', reason: templateReason() });
+  });
 }

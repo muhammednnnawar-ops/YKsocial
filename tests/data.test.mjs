@@ -585,4 +585,67 @@ test('carousel mediaUrls, per-platform overrides, inbox metadata, and AI report 
   assert.ok(reportSummary.json.recommendations.length >= 3);
 });
 
+test('smart content queue avoids collisions, optimal times respond, and AI rewrites captions per platform', async () => {
+  const u = await signUp();
+  const bizId = await u.business('Queue Studio Brand');
+
+  // Default slots load cleanly even before custom configuration
+  const initial = await u.get(`/api/queue/slots?businessId=${encodeURIComponent(bizId)}`);
+  assert.equal(initial.status, 200);
+  assert.ok(Array.isArray(initial.json.slots) && initial.json.slots.length >= 1);
+  assert.ok(Array.isArray(initial.json.nextSlots) && initial.json.nextSlots.length >= 1);
+
+  // Configure custom daily slots
+  const saved = await call('PUT', '/api/queue/slots', {
+    token: u.token,
+    body: {
+      businessId: bizId,
+      slots: [
+        { dayOfWeek: 0, timeHhmm: '20:00', enabled: true },
+        { dayOfWeek: 2, timeHhmm: '20:00', enabled: true },
+        { dayOfWeek: 4, timeHhmm: '20:00', enabled: true },
+      ],
+    },
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.slots.length, 3);
+
+  // Request next open slot and schedule a post into it
+  const slot1 = await u.post('/api/queue/next-slot', { businessId: bizId });
+  assert.equal(slot1.status, 200);
+  assert.ok(slot1.json.nextSlotIso, 'first open slot returned');
+
+  await u.draft({
+    businessId: bizId,
+    title: 'Queued Post #1',
+    content: 'Occupying first queue slot',
+    status: 'scheduled',
+    scheduledAt: slot1.json.nextSlotIso,
+  });
+
+  // Request next open slot again — must skip the occupied time!
+  const slot2 = await u.post('/api/queue/next-slot', { businessId: bizId });
+  assert.equal(slot2.status, 200);
+  assert.ok(slot2.json.nextSlotIso);
+  assert.notEqual(slot2.json.nextSlotIso, slot1.json.nextSlotIso, 'queue skips already occupied scheduled time');
+
+  // Optimal Send Times returns valid slots (baseline when <3 published posts with metrics)
+  const best = await u.get(`/api/queue/best-times?businessId=${encodeURIComponent(bizId)}`);
+  assert.equal(best.status, 200);
+  assert.equal(best.json.source, 'industry_baseline');
+  assert.ok(best.json.slots.length >= 3);
+
+  // AI Per-Platform Rewrite tailors caption cleanly (X respects 280 chars)
+  const longText = 'إطلاق جديد من Novel Social لإدارة محتوى السوشيال ميديا باحترافية كاملة '.repeat(6);
+  const rewrittenX = await u.post('/api/ai/rewrite-platform', {
+    content: longText,
+    platform: 'x',
+    language: 'ar',
+    businessName: 'Queue Studio Brand',
+  });
+  assert.equal(rewrittenX.status, 200);
+  assert.ok(rewrittenX.json.content.length > 0 && rewrittenX.json.content.length <= 280);
+});
+
+
 

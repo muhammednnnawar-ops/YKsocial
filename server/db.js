@@ -257,6 +257,20 @@ export async function initDatabase() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS queue_slots (
+        id VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) NOT NULL DEFAULT '',
+        day_of_week TINYINT NOT NULL,
+        time_hhmm VARCHAR(8) NOT NULL,
+        enabled TINYINT(1) NOT NULL DEFAULT 1,
+        created_at VARCHAR(40) NOT NULL,
+        INDEX idx_qslot_owner (owner_id),
+        INDEX idx_qslot_biz (business_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
     for (const column of [
       'posts ADD COLUMN channel_ids_json TEXT',
       'posts ADD COLUMN publish_results_json TEXT',

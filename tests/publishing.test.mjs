@@ -257,17 +257,60 @@ test('posts waiting for approval cannot be published (16)', async () => {
 test('webhook-only platforms say so, and a refused webhook is a failure (20)', async () => {
   const u = await signUp();
   const status = (await call('GET', '/api/integrations/status', { token: u.token })).json.platforms;
-  assert.deepEqual(status.filter((p) => p.directPublish).map((p) => p.platform).sort(), ['facebook', 'instagram']);
-  await u.link('linkedin');
-  const publish = async () => (await u.publish(await u.post({ platforms: ['linkedin'] }))).json.results[0];
+  assert.deepEqual(
+    status.filter((p) => p.directPublish).map((p) => p.platform).sort(),
+    ['facebook', 'instagram', 'linkedin', 'tiktok', 'x', 'youtube']
+  );
+  await u.link('snapchat');
+  const publish = async () => (await u.publish(await u.post({ platforms: ['snapchat'] }))).json.results[0];
   assert.equal((await publish()).code, 'webhook_required');
-  const [channel] = await u.accounts('linkedin');
+  const [channel] = await u.accounts('snapchat');
   const hook = (webhookUrl) => call('PATCH', `/api/accounts/${channel.id}`, { token: u.token, body: { webhookUrl } });
   assert.equal((await hook('https://127.0.0.1/')).status, 400);
   await hook('https://hook.example.com/down');
   assert.equal((await publish()).code, 'webhook_failed');
   await hook('https://hook.example.com/ok');
   assert.equal((await publish()).ok, true);
+});
+
+test('direct API publishing delivers natively to X, LinkedIn, and TikTok', async () => {
+  const u = await signUp();
+  await u.link('x');
+  await u.link('linkedin');
+  await u.link('tiktok');
+
+  // X + LinkedIn text publish directly via API
+  const textPost = await u.post({
+    title: 'Launch Day',
+    content: 'Hello native APIs!',
+    platforms: ['x', 'linkedin'],
+    firstComment: 'Follow-up thread reply',
+  });
+  const textRes = await u.publish(textPost);
+  assert.equal(textRes.json.status, 'published');
+  const xRes = textRes.json.results.find((r) => r.platform === 'x');
+  const liRes = textRes.json.results.find((r) => r.platform === 'linkedin');
+  assert.equal(xRes.ok, true);
+  assert.equal(xRes.mode, 'x-api-live');
+  assert.equal(xRes.externalPostId, 'tweet_1');
+  assert.equal(liRes.ok, true);
+  assert.equal(liRes.mode, 'linkedin-api-live');
+  assert.equal(liRes.externalPostId, 'urn:li:share:1');
+
+  // TikTok requires a video URL, then publishes natively via Content Posting API v2
+  const ttNoVideo = await u.post({ content: 'No video yet', platforms: ['tiktok'] });
+  assert.equal((await u.publish(ttNoVideo)).json.results[0].code, 'video_required');
+
+  const ttWithVideo = await u.post({
+    content: 'TikTok launch clip',
+    platforms: ['tiktok'],
+    mediaType: 'video',
+    mediaUrl: 'https://cdn.example.com/reel.mp4',
+  });
+  const ttRes = (await u.publish(ttWithVideo)).json.results[0];
+  assert.equal(ttRes.ok, true);
+  assert.equal(ttRes.mode, 'tiktok-api-live');
+  assert.equal(ttRes.externalPostId, 'tt_pub_1');
 });
 
 test('X uses PKCE and every linked account becomes a channel (21, 22)', async () => {

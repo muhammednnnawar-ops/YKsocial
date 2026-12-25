@@ -48,8 +48,8 @@ export const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
   .filter(Boolean);
 
 export const VALID_PLATFORMS = ['facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'youtube', 'snapchat'];
-// The other platforms publish through the channel's webhook
-export const DIRECT_PUBLISH_PLATFORMS = ['facebook', 'instagram'];
+// Platforms with native API publishing (Snapchat uses webhook delivery)
+export const DIRECT_PUBLISH_PLATFORMS = ['facebook', 'instagram', 'x', 'linkedin', 'tiktok', 'youtube'];
 export const MEDIA_TYPES = ['none', 'image', 'video', 'carousel'];
 export const INBOX_TYPES = ['comment', 'dm', 'mention', 'review'];
 export const INBOX_SENTIMENTS = ['positive', 'neutral', 'urgent'];

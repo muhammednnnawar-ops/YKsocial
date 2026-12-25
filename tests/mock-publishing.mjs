@@ -13,7 +13,22 @@ let linked = 0;
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input));
   const method = init.method || 'GET';
-  const body = Object.fromEntries(new URLSearchParams(String(init.body || '')));
+  const rawBody =
+    init.body instanceof URLSearchParams
+      ? init.body.toString()
+      : typeof init.body === 'string'
+        ? init.body
+        : '';
+  let body = {};
+  if (rawBody.trim().startsWith('{')) {
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      body = {};
+    }
+  } else if (rawBody) {
+    body = Object.fromEntries(new URLSearchParams(rawBody));
+  }
   const auth = new Headers(init.headers).get('authorization') || '';
   log({ host: url.host, path: url.pathname, method, body, auth });
 
@@ -62,9 +77,26 @@ globalThis.fetch = async (input, init = {}) => {
     if (url.host === 'api.twitter.com' && !body.code_verifier) return json({ error: 'missing code_verifier' }, 400);
     return json({ access_token: 'user-token', refresh_token: url.host === 'open.tiktokapis.com' ? 'revoked' : 'good', expires_in: 7200 });
   }
-  if (url.host === 'api.twitter.com') return json({ data: { id: '9', name: 'X Name', username: 'xname', public_metrics: { followers_count: 5 } } });
-  if (url.host === 'api.linkedin.com') return json({ sub: '9', name: 'Linked Name' });
-  if (url.host === 'open.tiktokapis.com') return json({ data: { user: { open_id: '9', display_name: 'Tik Name' } } });
+  if (url.host === 'api.twitter.com') {
+    if (method === 'POST' && url.pathname.startsWith('/2/tweets')) return json({ data: { id: 'tweet_1' } });
+    return json({ data: { id: '9', name: 'X Name', username: 'xname', public_metrics: { followers_count: 5 } } });
+  }
+  if (url.host === 'api.linkedin.com') {
+    if (method === 'POST' && url.pathname.startsWith('/v2/ugcPosts')) return json({ id: 'urn:li:share:1' });
+    return json({ sub: '9', name: 'Linked Name' });
+  }
+  if (url.host === 'open.tiktokapis.com') {
+    if (method === 'POST' && url.pathname.includes('/publish/video/init')) {
+      return json({ data: { publish_id: 'tt_pub_1' }, error: { code: 'ok' } });
+    }
+    return json({ data: { user: { open_id: '9', display_name: 'Tik Name' } } });
+  }
+  if (url.host === 'www.googleapis.com') {
+    if (url.pathname.includes('/upload/youtube/v3/videos')) return json({ id: 'yt_vid_1' });
+    if (url.pathname.includes('/youtube/v3/channels')) {
+      return json({ items: [{ id: 'yt_ch_1', snippet: { title: 'YT Channel', customUrl: '@ytch' }, statistics: { subscriberCount: '120' } }] });
+    }
+  }
   if (url.host === 'adsapi.snapchat.com') return json({ me: { id: '9', display_name: 'Snap Name' } });
   throw new Error(`Unexpected outbound request: ${url.host}`);
 };

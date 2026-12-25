@@ -88,9 +88,31 @@ export interface PublishResult {
   code?: string;
   detail?: string;
   warning?: string;
-  mode?: 'meta-graph-live' | 'webhook-live';
+  mode?:
+    | 'meta-graph-live'
+    | 'x-api-live'
+    | 'linkedin-api-live'
+    | 'tiktok-api-live'
+    | 'youtube-api-live'
+    | 'webhook-live';
   externalPostId?: string;
   at?: string;
+}
+
+export interface QueueSlot {
+  id?: string;
+  dayOfWeek: number; // 0=Sun..6=Sat
+  timeHhmm: string; // "20:00"
+  enabled: boolean;
+}
+
+export interface BestTimeSlot {
+  dayOfWeek: number;
+  hour: number;
+  timeHhmm: string;
+  score: number;
+  nextIso: string;
+  source: 'real_data' | 'industry_baseline';
 }
 
 export type PostFormat = 'post' | 'carousel' | 'reel' | 'story';

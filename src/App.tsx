@@ -80,6 +80,7 @@ import type {
   ActivityLog,
   AppSettings,
   ApprovalLink,
+  BestTimeSlot,
   Business,
   InboxCategory,
   InboxItem,
@@ -91,6 +92,7 @@ import type {
   PlatformId,
   PlatformOverride,
   PostFormat,
+  QueueSlot,
   SocialAccount,
   SocialPost,
   TeamMember,
@@ -1191,6 +1193,94 @@ export const App: React.FC = () => {
     }
   };
 
+  const resolvedQueueBusinessId =
+    !isAllBusinessesMode && activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '';
+
+  const handleLoadQueueSlots = useCallback(async (): Promise<{ slots: QueueSlot[]; nextSlots: string[] } | null> => {
+    if (!user) return null;
+    try {
+      const qs = resolvedQueueBusinessId ? `?businessId=${encodeURIComponent(resolvedQueueBusinessId)}` : '';
+      return await apiRequest<{ slots: QueueSlot[]; nextSlots: string[] }>(`/api/queue/slots${qs}`);
+    } catch {
+      return null;
+    }
+  }, [user, resolvedQueueBusinessId]);
+
+  const handleSaveQueueSlots = async (
+    slots: QueueSlot[]
+  ): Promise<{ slots: QueueSlot[]; nextSlots: string[] } | null> => {
+    if (!ensureSignedIn()) return null;
+    try {
+      const res = await apiRequest<{ slots: QueueSlot[]; nextSlots: string[] }>('/api/queue/slots', {
+        method: 'PUT',
+        body: { businessId: resolvedQueueBusinessId, slots },
+      });
+      pushToast(lang === 'ar' ? 'تم حفظ مواعيد قائمة النشر الذكية!' : 'Smart Queue schedule saved!');
+      return res;
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Could not save queue schedule'));
+      return null;
+    }
+  };
+
+  const handleGetNextQueueSlot = async (): Promise<string | null> => {
+    if (!ensureSignedIn()) return null;
+    try {
+      const res = await apiRequest<{ nextSlotIso: string | null }>('/api/queue/next-slot', {
+        method: 'POST',
+        body: { businessId: resolvedQueueBusinessId },
+      });
+      if (!res.nextSlotIso) {
+        pushToast(
+          lang === 'ar'
+            ? 'لم يتم العثور على خانة فاضية — اضبط مواعيد الـ Queue من التقويم'
+            : 'No open queue slot found — configure queue slots in Calendar'
+        );
+      }
+      return res.nextSlotIso || null;
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Could not find next queue slot'));
+      return null;
+    }
+  };
+
+  const handleLoadBestTimes = useCallback(async (): Promise<{
+    source: 'real_data' | 'industry_baseline';
+    slots: BestTimeSlot[];
+  } | null> => {
+    if (!user) return null;
+    try {
+      const qs = resolvedQueueBusinessId ? `?businessId=${encodeURIComponent(resolvedQueueBusinessId)}` : '';
+      return await apiRequest<{ source: 'real_data' | 'industry_baseline'; slots: BestTimeSlot[] }>(
+        `/api/queue/best-times${qs}`
+      );
+    } catch {
+      return null;
+    }
+  }, [user, resolvedQueueBusinessId]);
+
+  const handleRewriteForPlatform = async (input: {
+    content: string;
+    platform: PlatformId;
+    language: string;
+  }): Promise<string | null> => {
+    if (!ensureSignedIn()) return null;
+    try {
+      const res = await apiRequest<{ content: string }>('/api/ai/rewrite-platform', {
+        method: 'POST',
+        body: {
+          ...input,
+          businessName: activeBusiness?.name || 'Novel Social',
+          brandVoice: activeBusiness?.brandVoice || '',
+        },
+      });
+      return res.content || null;
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Could not rewrite caption'));
+      return null;
+    }
+  };
+
   const handleSuggestReplies = async (item: InboxItem): Promise<{ suggestions: string[]; templateReason?: AiReason }> => {
     if (!ensureSignedIn()) return { suggestions: [] };
     try {
@@ -2147,6 +2237,9 @@ export const App: React.FC = () => {
               }}
               onSavePost={handleSavePost}
               onGenerateAI={handleGenerateAI}
+              onGetNextQueueSlot={user ? handleGetNextQueueSlot : undefined}
+              onLoadBestTimes={user ? handleLoadBestTimes : undefined}
+              onRewriteForPlatform={user ? handleRewriteForPlatform : undefined}
             />
           )}
 
@@ -2172,6 +2265,8 @@ export const App: React.FC = () => {
               onListApprovalLinks={user ? handleListApprovalLinks : undefined}
               onCreateApprovalLink={user ? handleCreateApprovalLink : undefined}
               onRevokeApprovalLink={user ? handleRevokeApprovalLink : undefined}
+              onLoadQueueSlots={user ? handleLoadQueueSlots : undefined}
+              onSaveQueueSlots={user ? handleSaveQueueSlots : undefined}
               mayEdit={may('content')}
               mayPublish={may('publish')}
               publishingId={publishingId}

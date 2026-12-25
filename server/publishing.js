@@ -215,6 +215,227 @@ export async function trySilentMetaRefresh(ownerId) {
   return refreshed;
 }
 
+async function findPlatformOAuth(account) {
+  const [rows] = await pool.query(
+    'SELECT id, encrypted_payload FROM oauth_tokens WHERE owner_id = ? AND platform = ? ORDER BY updated_at DESC LIMIT 3',
+    [account.owner_id, account.platform]
+  );
+  for (const row of rows) {
+    try {
+      const payload = decryptStoredToken(row.encrypted_payload);
+      if (payload?.access_token) return { rowId: row.id, payload, token: payload.access_token };
+    } catch {
+      continue;
+    }
+  }
+  throw new PublishError('reconnect_needed');
+}
+
+async function trySilentPlatformRefresh(platform, { rowId, payload }) {
+  if (!payload?.refresh_token) return null;
+  const cfg = OAUTH_PROVIDERS[platform];
+  if (!cfg || !process.env[cfg.envClientId] || !process.env[cfg.envClientSecret]) return null;
+  try {
+    const resp = await requestPlatformToken(platform, { grant_type: 'refresh_token', refresh_token: payload.refresh_token });
+    const fresh = await resp.json().catch(() => ({}));
+    if (!resp.ok || !fresh.access_token) return null;
+    const merged = {
+      ...payload,
+      ...fresh,
+      refresh_token: fresh.refresh_token || payload.refresh_token,
+    };
+    await pool.query('UPDATE oauth_tokens SET encrypted_payload = ?, updated_at = ? WHERE id = ?', [
+      encryptJson(merged),
+      new Date().toISOString(),
+      rowId,
+    ]);
+    return { rowId, payload: merged, token: merged.access_token };
+  } catch {
+    return null;
+  }
+}
+
+async function callPlatformJson(url, { method = 'POST', token, headers = {}, body, lostReply = 'no_confirmation' }) {
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...headers,
+      },
+      ...(body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch {
+    throw new PublishError(lostReply);
+  }
+  const json = await resp.json().catch(() => ({}));
+  if (resp.status === 401) throw new PublishError('reconnect_needed', json?.detail || json?.message || 'Unauthorized');
+  if (!resp.ok || json?.error?.code === 'access_token_invalid') {
+    const detail = json?.detail || json?.error?.message || json?.message || json?.title || `HTTP ${resp.status}`;
+    throw new PublishError('platform_error', detail);
+  }
+  return { resp, json };
+}
+
+async function publishToX(_account, post, caption, firstComment, token) {
+  const { json } = await callPlatformJson('https://api.twitter.com/2/tweets', {
+    token,
+    body: { text: caption },
+  });
+  const tweetId = json?.data?.id || json?.id;
+  if (!tweetId) throw new PublishError('no_confirmation');
+  const result = { mode: 'x-api-live', externalPostId: String(tweetId) };
+  const replyText = String(firstComment ?? post.first_comment ?? '').trim();
+  if (replyText) {
+    try {
+      await callPlatformJson('https://api.twitter.com/2/tweets', {
+        token,
+        body: { text: replyText.slice(0, 280), reply: { in_reply_to_tweet_id: String(tweetId) } },
+      });
+    } catch (err) {
+      result.warning = 'first_comment_failed';
+      result.detail = err.detail || '';
+    }
+  }
+  return result;
+}
+
+async function publishToLinkedIn(account, post, caption, token) {
+  const externalId = account.id.split('_').pop();
+  const authorUrn = externalId.startsWith('urn:') ? externalId : `urn:li:person:${externalId}`;
+  const mediaUrls = getPostMediaUrls(post);
+  const primaryUrl = mediaUrls[0] || '';
+  const shareContent = {
+    shareCommentary: { text: caption },
+    shareMediaCategory: primaryUrl && parseWebhookUrl(primaryUrl) ? 'ARTICLE' : 'NONE',
+    ...(primaryUrl && parseWebhookUrl(primaryUrl)
+      ? {
+          media: [
+            {
+              status: 'READY',
+              originalUrl: primaryUrl,
+              title: { text: String(post.title || '').slice(0, 160) || 'Link' },
+            },
+          ],
+        }
+      : {}),
+  };
+  const { resp, json } = await callPlatformJson('https://api.linkedin.com/v2/ugcPosts', {
+    token,
+    headers: { 'X-Restli-Protocol-Version': '2.0.0' },
+    body: {
+      author: authorUrn,
+      lifecycleState: 'PUBLISHED',
+      specificContent: { 'com.linkedin.ugc.ShareContent': shareContent },
+      visibility: { 'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC' },
+    },
+  });
+  const postId = json?.id || resp.headers.get('x-restli-id') || '';
+  if (!postId) throw new PublishError('no_confirmation');
+  return { mode: 'linkedin-api-live', externalPostId: String(postId) };
+}
+
+async function publishToTikTok(_account, post, caption, token) {
+  const mediaUrls = getPostMediaUrls(post);
+  const videoUrl = mediaUrls[0] || '';
+  if (!videoUrl || (post.media_type !== 'video' && post.post_format !== 'reel')) {
+    throw new PublishError('video_required', 'TikTok direct publishing requires a public video URL');
+  }
+  requirePublicUrl(videoUrl);
+  const { json } = await callPlatformJson('https://open.tiktokapis.com/v2/post/publish/video/init/', {
+    token,
+    body: {
+      post_info: {
+        title: caption.slice(0, 2200),
+        privacy_level: 'PUBLIC_TO_EVERYONE',
+        disable_duet: false,
+        disable_comment: false,
+        disable_stitch: false,
+      },
+      source_info: {
+        source: 'PULL_FROM_URL',
+        video_url: videoUrl,
+      },
+    },
+  });
+  if (json?.error?.code && json.error.code !== 'ok') {
+    throw new PublishError('platform_error', json.error.message || json.error.code);
+  }
+  const publishId = json?.data?.publish_id;
+  if (!publishId) throw new PublishError('no_confirmation');
+  return { mode: 'tiktok-api-live', externalPostId: String(publishId) };
+}
+
+async function publishToYouTube(_account, post, caption, hashtags, token) {
+  const mediaUrls = getPostMediaUrls(post);
+  const videoUrl = mediaUrls[0] || '';
+  if (!videoUrl || (post.media_type !== 'video' && post.post_format !== 'reel')) {
+    throw new PublishError('video_required', 'YouTube direct publishing requires a public video URL');
+  }
+  requirePublicUrl(videoUrl);
+  // Initiate resumable upload session with snippet & privacy metadata
+  const initResp = await fetch(
+    'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': 'video/mp4',
+      },
+      body: JSON.stringify({
+        snippet: {
+          title: String(post.title || caption || 'Video').slice(0, 100),
+          description: caption.slice(0, 5000),
+          tags: (Array.isArray(hashtags) ? hashtags : []).map((h) => String(h).replace(/^#/, '')).filter(Boolean).slice(0, 20),
+          categoryId: '22',
+        },
+        status: { privacyStatus: 'public' },
+      }),
+      signal: AbortSignal.timeout(30_000),
+    }
+  ).catch(() => {
+    throw new PublishError('platform_unreachable');
+  });
+  if (initResp.status === 401) throw new PublishError('reconnect_needed', 'YouTube authorization expired');
+  if (!initResp.ok) {
+    const errJson = await initResp.json().catch(() => ({}));
+    throw new PublishError('platform_error', errJson?.error?.message || `HTTP ${initResp.status}`);
+  }
+  const uploadUrl = initResp.headers.get('location');
+  if (!uploadUrl) {
+    const directJson = await initResp.json().catch(() => ({}));
+    if (directJson?.id) return { mode: 'youtube-api-live', externalPostId: String(directJson.id) };
+    throw new PublishError('platform_error', 'YouTube did not return an upload URL');
+  }
+
+  // Fetch public video bytes and stream to YouTube upload URL
+  const videoResp = await fetch(videoUrl, { signal: AbortSignal.timeout(60_000) }).catch(() => {
+    throw new PublishError('media_rejected', 'Could not download source video URL');
+  });
+  if (!videoResp.ok) throw new PublishError('media_rejected', `Source video HTTP ${videoResp.status}`);
+  const videoBuffer = Buffer.from(await videoResp.arrayBuffer());
+  const uploadResp = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': videoResp.headers.get('content-type') || 'video/mp4',
+      'Content-Length': String(videoBuffer.length),
+    },
+    body: videoBuffer,
+    signal: AbortSignal.timeout(120_000),
+  }).catch(() => {
+    throw new PublishError('no_confirmation');
+  });
+  const uploaded = await uploadResp.json().catch(() => ({}));
+  if (!uploadResp.ok || !uploaded?.id) {
+    throw new PublishError('platform_error', uploaded?.error?.message || `YouTube upload HTTP ${uploadResp.status}`);
+  }
+  return { mode: 'youtube-api-live', externalPostId: String(uploaded.id) };
+}
+
 async function deliverToChannel(account, post, { caption, firstComment, hashtags, automatic }) {
   if (account.status === 'paused') throw new PublishError('channel_paused');
   if (account.status === 'reconnect_needed') throw new PublishError('reconnect_needed');
@@ -224,30 +445,52 @@ async function deliverToChannel(account, post, { caption, firstComment, hashtags
   }
 
   if (account.oauth_connected && DIRECT_PUBLISH_PLATFORMS.includes(account.platform)) {
-    const publish = account.platform === 'facebook' ? publishToFacebook : publishToInstagram;
-    let published;
-    try {
-      published = await publish(account, post, caption);
-    } catch (err) {
-      if (err instanceof PublishError && err.code === 'reconnect_needed' && (await trySilentMetaRefresh(account.owner_id))) {
-        published = await publish(account, post, caption);
-      } else {
-        throw err;
-      }
-    }
-    const { externalPostId, token } = published;
-    const result = { mode: 'meta-graph-live', externalPostId };
-    const commentToPost = firstComment ?? post.first_comment;
-    if (commentToPost && post.post_format !== 'story') {
-      // The post is already live, so a failed comment is a warning and never a reason to publish again
+    // Meta Graph API (Facebook & Instagram)
+    if (account.platform === 'facebook' || account.platform === 'instagram') {
+      const publish = account.platform === 'facebook' ? publishToFacebook : publishToInstagram;
+      let published;
       try {
-        await callGraph(`${externalPostId}/comments`, { access_token: token, message: commentToPost });
+        published = await publish(account, post, caption);
       } catch (err) {
-        result.warning = 'first_comment_failed';
-        result.detail = err.detail || '';
+        if (err instanceof PublishError && err.code === 'reconnect_needed' && (await trySilentMetaRefresh(account.owner_id))) {
+          published = await publish(account, post, caption);
+        } else {
+          throw err;
+        }
       }
+      const { externalPostId, token } = published;
+      const result = { mode: 'meta-graph-live', externalPostId };
+      const commentToPost = firstComment ?? post.first_comment;
+      if (commentToPost && post.post_format !== 'story') {
+        // The post is already live, so a failed comment is a warning and never a reason to publish again
+        try {
+          await callGraph(`${externalPostId}/comments`, { access_token: token, message: commentToPost });
+        } catch (err) {
+          result.warning = 'first_comment_failed';
+          result.detail = err.detail || '';
+        }
+      }
+      return result;
     }
-    return result;
+
+    // Native OAuth 2.0 Direct Publishers (X, LinkedIn, TikTok, YouTube)
+    const oauth = await findPlatformOAuth(account);
+    const runNative = (token) => {
+      if (account.platform === 'x') return publishToX(account, post, caption, firstComment, token);
+      if (account.platform === 'linkedin') return publishToLinkedIn(account, post, caption, token);
+      if (account.platform === 'tiktok') return publishToTikTok(account, post, caption, token);
+      if (account.platform === 'youtube') return publishToYouTube(account, post, caption, hashtags, token);
+      throw new PublishError('webhook_required');
+    };
+    try {
+      return await runNative(oauth.token);
+    } catch (err) {
+      if (err instanceof PublishError && err.code === 'reconnect_needed') {
+        const refreshed = await trySilentPlatformRefresh(account.platform, oauth);
+        if (refreshed?.token) return await runNative(refreshed.token);
+      }
+      throw err;
+    }
   }
 
   if (!account.webhook_url) {

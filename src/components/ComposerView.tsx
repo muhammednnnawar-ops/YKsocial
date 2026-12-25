@@ -9,6 +9,7 @@ import {
   Heart,
   Image as ImageIcon,
   Images,
+  Layers,
   Link2,
   MessageCircle,
   Plus,
@@ -23,6 +24,7 @@ import type { TranslationBundle } from '../i18n/translations';
 import {
   PLATFORM_LIST,
   PLATFORMS,
+  type BestTimeSlot,
   type Business,
   type Language,
   type MediaAsset,
@@ -80,6 +82,9 @@ interface ComposerViewProps {
     hashtags: string[];
     templateReason?: AiReason;
   } | null>;
+  onGetNextQueueSlot?: () => Promise<string | null>;
+  onLoadBestTimes?: () => Promise<{ source: 'real_data' | 'industry_baseline'; slots: BestTimeSlot[] } | null>;
+  onRewriteForPlatform?: (input: { content: string; platform: PlatformId; language: string }) => Promise<string | null>;
 }
 
 const DEFAULT_HASHTAGS = '#NovelSocial #تسويق_رقمي';
@@ -106,6 +111,9 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   onClearEditing,
   onSavePost,
   onGenerateAI,
+  onGetNextQueueSlot,
+  onLoadBestTimes,
+  onRewriteForPlatform,
 }) => {
   const isAr = lang === 'ar';
   const [draft] = useState(loadComposerDraft);
@@ -133,6 +141,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   const [postFormat, setPostFormat] = useState<PostFormat>(draft.postFormat || 'post');
   const [scheduleInput, setScheduleInput] = useState(draft.scheduleInput || toLocalDateTimeInput());
   const [saving, setSaving] = useState(false);
+  const [rewritingPlatform, setRewritingPlatform] = useState(false);
+  const [bestTimes, setBestTimes] = useState<{ source: 'real_data' | 'industry_baseline'; slots: BestTimeSlot[] } | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   // Automatic UTM Link Builder state
@@ -362,9 +372,43 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!onLoadBestTimes) return;
+    let active = true;
+    onLoadBestTimes()
+      .then((res) => {
+        if (active && res?.slots?.length) setBestTimes(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeBusiness?.id, onLoadBestTimes]);
+
+  const handleRewriteCurrentPlatform = async () => {
+    if (captionTab === 'default' || !onRewriteForPlatform || !content.trim()) return;
+    setRewritingPlatform(true);
+    try {
+      const adapted = await onRewriteForPlatform({
+        content: content.trim(),
+        platform: captionTab,
+        language: aiLang,
+      });
+      if (adapted) {
+        setPlatformOverrides((prev) => ({
+          ...prev,
+          [captionTab]: { ...prev[captionTab], content: adapted },
+        }));
+      }
+    } finally {
+      setRewritingPlatform(false);
+    }
+  };
+
   const handleSubmit = async (
     targetStatus: SocialPost['status'],
-    publishImmediately = false
+    publishImmediately = false,
+    overrideScheduledAt?: string
   ) => {
     setValidationError(null);
     if (selectedPlatforms.length === 0) {
@@ -405,6 +449,12 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               : mediaType
           : 'none';
 
+    const resolvedSchedule =
+      overrideScheduledAt ||
+      ((targetStatus === 'scheduled' || targetStatus === 'pending_approval') && scheduleInput
+        ? new Date(scheduleInput).toISOString()
+        : undefined);
+
     setSaving(true);
     try {
       const saved = await onSavePost(
@@ -414,10 +464,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           content: content.trim().slice(0, 5000),
           platforms: selectedPlatforms,
           status: targetStatus,
-          scheduledAt:
-            (targetStatus === 'scheduled' || targetStatus === 'pending_approval') && scheduleInput
-              ? new Date(scheduleInput).toISOString()
-              : undefined,
+          scheduledAt: resolvedSchedule,
           mediaUrl: primaryUrl,
           mediaUrls: finalMediaUrls,
           mediaType: resolvedMediaType,
@@ -448,6 +495,20 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleAddToQueue = async () => {
+    if (!onGetNextQueueSlot) return;
+    setSaving(true);
+    let slotIso: string | null = null;
+    try {
+      slotIso = await onGetNextQueueSlot();
+    } finally {
+      setSaving(false);
+    }
+    if (!slotIso) return;
+    setScheduleInput(toLocalDateTimeInput(slotIso));
+    await handleSubmit('scheduled', false, slotIso);
   };
 
   const applyPresetOffset = (hoursFromNow: number) => {
@@ -798,28 +859,47 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                     }
                     maxLength={5000}
                   />
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 11.5, color: 'var(--text-muted)' }}>
                     <span>
                       {isAr
                         ? `هذا النص سيُنشر فقط على ${PLATFORMS[captionTab].nameAr}.`
                         : `Only used when publishing to ${PLATFORMS[captionTab].nameEn}.`}
                     </span>
-                    {platformOverrides[captionTab]?.content ? (
-                      <button
-                        type="button"
-                        className="text-link-btn"
-                        style={{ fontSize: 11.5 }}
-                        onClick={() =>
-                          setPlatformOverrides((prev) => {
-                            const next = { ...prev };
-                            delete next[captionTab];
-                            return next;
-                          })
-                        }
-                      >
-                        {isAr ? 'الرجوع للنص الأساسي' : 'Reset to master'}
-                      </button>
-                    ) : null}
+                    <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                      {onRewriteForPlatform && content.trim() ? (
+                        <button
+                          type="button"
+                          id={`composer-ai-rewrite-${captionTab}`}
+                          className="text-link-btn"
+                          style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                          disabled={rewritingPlatform}
+                          onClick={handleRewriteCurrentPlatform}
+                        >
+                          <Sparkles size={11} />
+                          {rewritingPlatform
+                            ? '...'
+                            : isAr
+                              ? `تكييف ذكي لـ ${PLATFORMS[captionTab].shortLabel}`
+                              : `AI Adapt for ${PLATFORMS[captionTab].shortLabel}`}
+                        </button>
+                      ) : null}
+                      {platformOverrides[captionTab]?.content ? (
+                        <button
+                          type="button"
+                          className="text-link-btn"
+                          style={{ fontSize: 11.5 }}
+                          onClick={() =>
+                            setPlatformOverrides((prev) => {
+                              const next = { ...prev };
+                              delete next[captionTab];
+                              return next;
+                            })
+                          }
+                        >
+                          {isAr ? 'الرجوع للنص الأساسي' : 'Reset to master'}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 </>
               )}
@@ -1104,7 +1184,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               ) : null}
             </div>
 
-            {/* Schedule & Best Time Presets */}
+            {/* Schedule, Optimal Send Times & Smart Queue */}
             <div className="field">
               <span className="field-label">{t.composer.scheduleTime}</span>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1140,6 +1220,40 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   </button>
                 </div>
               </div>
+
+              {bestTimes?.slots?.length ? (
+                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Sparkles size={12} style={{ color: 'var(--emerald)' }} />
+                    <span>
+                      {bestTimes.source === 'real_data'
+                        ? isAr ? 'أفضل أوقات النشر من بيانات تفاعلك الفعلية:' : 'Optimal Send Times from your real engagement:'
+                        : isAr ? 'أوقات الذروة المقترحة (تتخصص تلقائياً بعد نشر 3 منشورات):' : 'Suggested peak slots (personalizes after 3 published posts):'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {bestTimes.slots.slice(0, 4).map((slot, idx) => {
+                      const dayNamesAr = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+                      const dayNamesEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+                      return (
+                        <button
+                          key={`${slot.dayOfWeek}-${slot.hour}-${idx}`}
+                          type="button"
+                          className="chip chip-btn"
+                          style={{ fontSize: 11.5, padding: '4px 9px' }}
+                          onClick={() => setScheduleInput(toLocalDateTimeInput(slot.nextIso))}
+                        >
+                          <Clock size={11} />
+                          <span>
+                            {(isAr ? dayNamesAr : dayNamesEn)[slot.dayOfWeek]} {slot.timeHhmm}
+                          </span>
+                          <span style={{ color: 'var(--emerald)', fontWeight: 700 }}>{slot.score}%</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {validationError ? (
@@ -1179,6 +1293,19 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 <Calendar size={15} />
                 {t.actions.schedulePost}
               </button>
+              {onGetNextQueueSlot ? (
+                <button
+                  id="composer-queue-btn"
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={saving || awaitingApproval}
+                  title={isAr ? 'جدولة تلقائية في أقرب خانة فاضية في الـ Queue' : 'Auto-schedule into the next open Queue slot'}
+                  onClick={handleAddToQueue}
+                >
+                  <Layers size={15} />
+                  {isAr ? 'أضف للـ Queue' : 'Add to Queue'}
+                </button>
+              ) : null}
               </>) : null}
               <button
                 id="composer-approval-btn"
