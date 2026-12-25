@@ -66,13 +66,26 @@ export const PlatformBadge: React.FC<PlatformBadgeProps> = ({
   compact = false,
 }) => {
   const meta = PLATFORMS[platform];
+  const color =
+    platform === 'x'
+      ? 'var(--text-primary)'
+      : platform === 'tiktok'
+        ? 'var(--emerald)'
+        : meta.color;
+  const background =
+    platform === 'x'
+      ? 'var(--bg-subtle)'
+      : platform === 'tiktok'
+        ? 'var(--emerald-soft)'
+        : meta.softBg;
+
   return (
     <span
       className="chip"
       style={{
-        background: meta.softBg,
-        borderColor: 'transparent',
-        color: platform === 'x' ? 'var(--text-primary)' : meta.color,
+        background,
+        borderColor: platform === 'x' ? 'var(--border-hairline)' : 'transparent',
+        color,
         padding: compact ? '3px 7px' : '4px 10px',
       }}
     >

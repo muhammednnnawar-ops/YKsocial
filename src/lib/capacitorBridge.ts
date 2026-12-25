@@ -137,10 +137,13 @@ export async function downloadAndInstallUpdate(
 export async function openInAppAuth(url: string): Promise<void> {
   if (Capacitor.isNativePlatform()) {
     try {
+      const isLight =
+        typeof document !== 'undefined' &&
+        document.documentElement.getAttribute('data-theme') === 'light';
       await Browser.open({
         url,
         presentationStyle: 'popover',
-        toolbarColor: '#F6F3ED',
+        toolbarColor: isLight ? '#F6F3ED' : '#181B22',
       });
       return;
     } catch {

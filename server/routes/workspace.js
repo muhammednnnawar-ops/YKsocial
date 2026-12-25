@@ -30,7 +30,7 @@ import {
   requireAuth,
   scope,
 } from '../db.js';
-import { hashToken, openText, parseWebhookUrl, postWebhook, sealText } from '../security.js';
+import { decryptStoredToken, hashToken, openText, parseWebhookUrl, postWebhook, sealText } from '../security.js';
 
 // Editors prepare posts; scheduling and publishing need someone with the "publish" permission
 const EDITOR_STATUSES = ['draft', 'pending_approval'];
@@ -84,6 +84,8 @@ export function registerWorkspaceRoutes(app) {
           timezone: r.timezone,
           website: r.website || undefined,
           description: r.description || undefined,
+          brandVoice: r.brand_voice || undefined,
+          defaultHashtags: safeJsonParse(r.default_hashtags_json, []),
           createdAt: r.created_at,
           updatedAt: r.updated_at,
         })),
@@ -191,10 +193,26 @@ export function registerWorkspaceRoutes(app) {
     }
   });
 
-  // ================= BUSINESSES CRUD =================
+  // ================= BUSINESSES CRUD & AUTO-ORGANIZE =================
+  const cleanTagsArray = (raw) =>
+    (Array.isArray(raw) ? raw : String(raw || '').split(/[\s,،]+/))
+      .map((t) => String(t || '').trim())
+      .filter(Boolean)
+      .map((t) => (t.startsWith('#') ? t : `#${t}`))
+      .slice(0, 15);
+
   app.post('/api/businesses', requireAuth, can('owner'), async (req, res) => {
     try {
-      const { name = '', industry = '', brandColor = '#D94E2A', timezone = 'Africa/Cairo', website = '', description = '' } = req.body || {};
+      const {
+        name = '',
+        industry = '',
+        brandColor = '#D94E2A',
+        timezone = 'Africa/Cairo',
+        website = '',
+        description = '',
+        brandVoice = '',
+        defaultHashtags = [],
+      } = req.body || {};
       if (!String(name).trim() || !String(industry).trim()) {
         return res.status(400).json({ error: 'Name and industry are required' });
       }
@@ -203,15 +221,140 @@ export function registerWorkspaceRoutes(app) {
       const id = newId('biz_');
       const now = new Date().toISOString();
       await pool.query(
-        `INSERT INTO businesses (id, owner_id, name, industry, brand_color, timezone, website, description, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, req.user.uid, String(name).trim().slice(0, 100), String(industry).trim().slice(0, 60), String(brandColor).slice(0, 16), String(timezone).slice(0, 60), cleanWebsite, String(description || '').trim().slice(0, 400), now, now]
+        `INSERT INTO businesses (id, owner_id, name, industry, brand_color, timezone, website, description, brand_voice, default_hashtags_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          req.user.uid,
+          String(name).trim().slice(0, 100),
+          String(industry).trim().slice(0, 60),
+          String(brandColor).slice(0, 16),
+          String(timezone).slice(0, 60),
+          cleanWebsite,
+          String(description || '').trim().slice(0, 400),
+          String(brandVoice || '').trim().slice(0, 200),
+          JSON.stringify(cleanTagsArray(defaultHashtags)),
+          now,
+          now,
+        ]
       );
       res.status(201).json({ id });
     } catch (err) {
       console.error('Create business error:', err);
       res.status(500).json({ error: 'Failed to create business' });
     }
+  });
+
+  app.patch('/api/businesses/:id', requireAuth, can('owner'), async (req, res) => {
+    try {
+      const [rows] = await pool.query('SELECT * FROM businesses WHERE id = ? AND owner_id = ? LIMIT 1', [req.params.id, req.user.uid]);
+      if (!rows.length) return res.status(404).json({ error: 'Business not found' });
+      const b = rows[0];
+      const { name, industry, brandColor, timezone, website, description, brandVoice, defaultHashtags } = req.body || {};
+      const nextName = name !== undefined ? String(name).trim().slice(0, 100) : b.name;
+      const nextIndustry = industry !== undefined ? String(industry).trim().slice(0, 60) : b.industry;
+      if (!nextName || !nextIndustry) return res.status(400).json({ error: 'Name and industry are required' });
+      let nextWebsite = website !== undefined ? String(website || '').trim().slice(0, 250) : b.website || '';
+      if (nextWebsite && !/^https?:\/\//i.test(nextWebsite)) nextWebsite = `https://${nextWebsite}`;
+      const now = new Date().toISOString();
+      await pool.query(
+        `UPDATE businesses SET name=?, industry=?, brand_color=?, timezone=?, website=?, description=?, brand_voice=?, default_hashtags_json=?, updated_at=?
+         WHERE id = ? AND owner_id = ?`,
+        [
+          nextName,
+          nextIndustry,
+          brandColor !== undefined ? String(brandColor).slice(0, 16) : b.brand_color,
+          timezone !== undefined ? String(timezone).slice(0, 60) : b.timezone,
+          nextWebsite,
+          description !== undefined ? String(description || '').trim().slice(0, 400) : b.description || '',
+          brandVoice !== undefined ? String(brandVoice || '').trim().slice(0, 200) : b.brand_voice || '',
+          defaultHashtags !== undefined ? JSON.stringify(cleanTagsArray(defaultHashtags)) : b.default_hashtags_json || '[]',
+          now,
+          req.params.id,
+          req.user.uid,
+        ]
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Update business error:', err);
+      res.status(500).json({ error: 'Failed to update business' });
+    }
+  });
+
+  // Auto-creates one Business per Facebook Page (pairing its linked Instagram account automatically)
+  app.post('/api/businesses/auto-organize', requireAuth, can('owner'), async (req, res) => {
+    const uid = req.user.uid;
+    const requestedIds = Array.isArray(req.body?.accountIds) ? req.body.accountIds.map(String) : null;
+    const [accounts] = await pool.query('SELECT * FROM social_accounts WHERE owner_id = ? ORDER BY created_at ASC', [uid]);
+    const [existingBusinesses] = await pool.query('SELECT * FROM businesses WHERE owner_id = ?', [uid]);
+    const [tokenRows] = await pool.query("SELECT encrypted_payload FROM oauth_tokens WHERE owner_id = ? AND platform IN ('facebook', 'instagram')", [uid]);
+
+    // Map Meta IG ID -> FB Page ID so paired FB + IG land in the same business
+    const igToPageId = new Map();
+    for (const row of tokenRows) {
+      try {
+        const payload = decryptStoredToken(row.encrypted_payload);
+        for (const page of payload?.pages || []) {
+          const ig = page.instagram_business_account || page.connected_instagram_account;
+          if (page?.id && ig?.id) igToPageId.set(String(ig.id), String(page.id));
+        }
+      } catch {
+        // Ignore unreadable token payloads
+      }
+    }
+
+    const candidates = requestedIds?.length ? accounts.filter((a) => requestedIds.includes(a.id)) : accounts;
+    const palette = ['#F06440', '#0F766E', '#2563EB', '#D97706', '#DB2777', '#7C3AED'];
+    let colorIdx = existingBusinesses.length;
+    const byName = new Map(existingBusinesses.map((b) => [String(b.name).trim().toLowerCase(), b.id]));
+    const pageIdToBiz = new Map();
+    const now = new Date().toISOString();
+    let createdCount = 0;
+    let movedCount = 0;
+
+    // Pass 1: Facebook pages first so linked IG accounts can join their exact page's business
+    const ordered = [
+      ...candidates.filter((a) => a.platform === 'facebook'),
+      ...candidates.filter((a) => a.platform !== 'facebook'),
+    ];
+
+    for (const acc of ordered) {
+      const extId = acc.id.split('_').pop();
+      let targetBizId = '';
+      if (acc.platform === 'instagram' && igToPageId.has(extId)) {
+        const pairedPageId = igToPageId.get(extId);
+        targetBizId = pageIdToBiz.get(pairedPageId) || '';
+        if (!targetBizId) {
+          const fbAcc = accounts.find((a) => a.platform === 'facebook' && a.id.split('_').pop() === pairedPageId);
+          if (fbAcc?.business_id) targetBizId = fbAcc.business_id;
+        }
+      }
+      if (!targetBizId) {
+        const bizName = String(acc.display_name || acc.handle || 'Brand').trim().slice(0, 100);
+        const key = bizName.toLowerCase();
+        if (byName.has(key)) {
+          targetBizId = byName.get(key);
+        } else {
+          targetBizId = newId('biz_');
+          const brandColor = palette[colorIdx % palette.length];
+          colorIdx += 1;
+          await pool.query(
+            `INSERT INTO businesses (id, owner_id, name, industry, brand_color, timezone, website, description, brand_voice, default_hashtags_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'Africa/Cairo', '', '', '', '[]', ?, ?)`,
+            [targetBizId, uid, bizName, 'Social Media Brand', brandColor, now, now]
+          );
+          byName.set(key, targetBizId);
+          createdCount += 1;
+        }
+      }
+      if (acc.platform === 'facebook') pageIdToBiz.set(extId, targetBizId);
+      if (acc.business_id !== targetBizId) {
+        await pool.query('UPDATE social_accounts SET business_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?', [targetBizId, now, acc.id, uid]);
+        movedCount += 1;
+      }
+    }
+
+    res.json({ ok: true, createdCount, assignedCount: movedCount, movedCount });
   });
 
   app.delete('/api/businesses/:id', requireAuth, can('owner'), async (req, res) => {
@@ -245,7 +388,64 @@ export function registerWorkspaceRoutes(app) {
     res.json({ ok: true });
   });
 
-  // ================= SOCIAL ACCOUNTS CRUD =================
+  // ================= SOCIAL ACCOUNTS CRUD & BULK ASSIGN =================
+  app.post('/api/accounts/bulk-assign', requireAuth, can('owner'), async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      const accountIds = Array.isArray(req.body?.accountIds) ? req.body.accountIds.map(String).filter(Boolean) : [];
+      if (!accountIds.length) return res.status(400).json({ error: 'Select at least one channel' });
+
+      let targetBizId = String(req.body?.businessId || '').trim();
+      let targetBizName = '';
+      const now = new Date().toISOString();
+
+      if (req.body?.newBusiness) {
+        const nb = req.body.newBusiness;
+        const cleanName = String(nb.name || '').trim().slice(0, 100);
+        const cleanIndustry = String(nb.industry || 'Social Media Brand').trim().slice(0, 60);
+        if (!cleanName) return res.status(400).json({ error: 'Business name is required' });
+        targetBizId = newId('biz_');
+        targetBizName = cleanName;
+        await pool.query(
+          `INSERT INTO businesses (id, owner_id, name, industry, brand_color, timezone, website, description, brand_voice, default_hashtags_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
+          [
+            targetBizId,
+            uid,
+            cleanName,
+            cleanIndustry,
+            String(nb.brandColor || '#F06440').slice(0, 16),
+            String(nb.timezone || 'Africa/Cairo').slice(0, 60),
+            String(nb.description || '').trim().slice(0, 400),
+            String(nb.brandVoice || '').trim().slice(0, 200),
+            JSON.stringify(cleanTagsArray(nb.defaultHashtags)),
+            now,
+            now,
+          ]
+        );
+      } else if (targetBizId) {
+        const [owned] = await pool.query('SELECT id, name FROM businesses WHERE id = ? AND owner_id = ? LIMIT 1', [targetBizId, uid]);
+        if (!owned.length) return res.status(404).json({ error: 'Target business not found' });
+        targetBizName = owned[0].name || '';
+      }
+
+      const [result] = await pool.query(
+        'UPDATE social_accounts SET business_id = ?, updated_at = ? WHERE owner_id = ? AND id IN (?)',
+        [targetBizId, now, uid, accountIds]
+      );
+      res.json({
+        ok: true,
+        businessId: targetBizId,
+        businessName: targetBizName,
+        updatedCount: result.affectedRows,
+        movedCount: result.affectedRows,
+      });
+    } catch (err) {
+      console.error('Bulk assign channels error:', err);
+      res.status(500).json({ error: 'Failed to assign channels' });
+    }
+  });
+
   app.post('/api/accounts', requireAuth, can('channels'), async (req, res) => {
     try {
       const { platform = 'instagram', displayName = '', handle = '', followersCount = 0, autoPublish = true, webhookUrl = '', businessId = '' } = req.body || {};
@@ -271,12 +471,21 @@ export function registerWorkspaceRoutes(app) {
   });
 
   app.patch('/api/accounts/:id', requireAuth, can('channels'), async (req, res) => {
-    const { status, autoPublish, webhookUrl } = req.body || {};
+    const { status, autoPublish, webhookUrl, businessId } = req.body || {};
     const now = new Date().toISOString();
     const mine = scope(req.ws);
     const [rows] = await pool.query(`SELECT platform FROM social_accounts WHERE id = ? AND ${mine}`, [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Channel not found' });
     if (!mayUsePlatforms(req.ws, [rows[0].platform])) return platformDenied(res);
+    if (businessId !== undefined) {
+      if (req.ws.role !== 'owner') return res.status(403).json({ error: 'Only the workspace owner can move channels between businesses' });
+      const cleanBizId = String(businessId || '').trim().slice(0, 64);
+      if (cleanBizId) {
+        const [owned] = await pool.query('SELECT id FROM businesses WHERE id = ? AND owner_id = ? LIMIT 1', [cleanBizId, req.user.uid]);
+        if (!owned.length) return res.status(404).json({ error: 'Target business not found' });
+      }
+      await pool.query('UPDATE social_accounts SET business_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?', [cleanBizId, now, req.params.id, req.user.uid]);
+    }
     if (webhookUrl !== undefined) {
       const cleanHook = String(webhookUrl).trim().slice(0, 300);
       if (cleanHook && !parseWebhookUrl(cleanHook)) {

@@ -43,30 +43,6 @@ function fmtCompact(n: number): string {
   return String(n);
 }
 
-const MiniSparkline: React.FC<{ points: number[]; color: string }> = ({ points, color }) => {
-  const max = Math.max(...points, 1);
-  const min = Math.min(...points, 0);
-  const range = max - min || 1;
-  const coords = points
-    .map((p, i) => {
-      const x = (i / Math.max(points.length - 1, 1)) * 68;
-      const y = 20 - ((p - min) / range) * 16;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-  return (
-    <svg width="70" height="22" viewBox="0 0 70 22" fill="none" aria-hidden="true">
-      <polyline
-        points={coords}
-        stroke={color}
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-};
-
 export const OverviewView: React.FC<OverviewViewProps> = ({
   t,
   lang,
@@ -104,10 +80,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const scheduledPosts = posts.filter((p) => p.status === 'scheduled');
   const pendingPosts = posts.filter((p) => p.status === 'pending_approval');
   const unreadInboxCount = inbox.filter((i) => i.status === 'unread').length;
-
-  const followerSeries = accounts.map((a) => a.followersCount || 0);
-  const reachSeries = accounts.map((a) => a.monthlyReach || 0);
-  const engSeries = accounts.map((a) => a.engagementRate || 0);
 
   const formatDate = (iso?: string) => {
     if (!iso) return '—';
@@ -164,9 +136,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 ? `${connectedCount} من ${accounts.length} قناة متصلة`
                 : `${connectedCount} of ${accounts.length} active`}
             </span>
-            {followerSeries.length >= 2 && totalFollowers > 0 ? (
-              <MiniSparkline points={followerSeries} color="var(--emerald)" />
-            ) : null}
           </div>
         </div>
 
@@ -182,9 +151,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 ? `${publishedPosts.length} منشور منشور`
                 : `${publishedPosts.length} published`}
             </span>
-            {reachSeries.length >= 2 && totalReach > 0 ? (
-              <MiniSparkline points={reachSeries} color="var(--accent)" />
-            ) : null}
           </div>
         </div>
 
@@ -202,9 +168,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   ? 'بحسب القنوات المربوطة'
                   : 'From linked channels'}
             </span>
-            {engSeries.length >= 2 && avgEngagement > 0 ? (
-              <MiniSparkline points={engSeries} color="var(--emerald)" />
-            ) : null}
           </div>
         </div>
 

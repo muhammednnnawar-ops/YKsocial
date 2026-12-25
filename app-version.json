@@ -1,8 +1,8 @@
 {
-  "version": "2.6.0",
-  "versionCode": 7,
+  "version": "2.7.0",
+  "versionCode": 8,
   "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
-  "releaseNotesAr": "تأكيد البريد للحسابات الجديدة، وتشفير رسايل العملاء والردود، وحماية أقوى لتسجيل الدخول.",
-  "releaseNotesEn": "Email confirmation for new accounts, encrypted customer messages, and safer sign-in.",
+  "releaseNotesAr": "الوضع الداكن افتراضي، منظم ذكي للأنشطة والصفحات (فصل تلقائي لفيسبوك وإنستجرام بنقرة)، تجديد تلقائي للتوكنات بدون إعادة ربط، وحارس البراند ونسخ المنشورات.",
+  "releaseNotesEn": "Dark mode by default, Smart Business & Channel Organizer (1-click Facebook + Instagram auto-split), automatic token renewal, Brand Guard & Voice, and post duplication.",
   "forceUpdate": false
 }

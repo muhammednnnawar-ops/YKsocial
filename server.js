@@ -140,7 +140,7 @@ if (process.env.ENABLE_BACKGROUND_SCHEDULER !== 'false') {
   }, 60_000);
   const renew = () => renewExpiredTokens().catch((err) => console.error('Token renewal error:', err));
   setTimeout(renew, Number(process.env.TOKEN_RENEWAL_DELAY_MS || 60_000));
-  setInterval(renew, 6 * 3600_000);
+  setInterval(renew, 30 * 60_000);
   const sync = () => syncMetrics().catch((err) => console.error('Metrics sync error:', err));
   setTimeout(sync, 5 * 60_000);
   setInterval(sync, 6 * 3600_000);

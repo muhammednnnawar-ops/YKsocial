@@ -119,16 +119,18 @@ const fillSignUp = async (page, email, password = PASSWORD) => {
   await page.click('#auth-submit-btn');
 };
 
-test('language and dark mode are remembered', async () => {
+test('language and theme choice are remembered', async () => {
   const { token } = await account();
   const page = await visitor({ token });
   await page.goto(BARE);
+  const initialTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  assert.equal(initialTheme, 'dark');
   await page.click('#lang-toggle-btn');
   await page.click('#theme-toggle-btn');
   await page.reload();
   await page.locator('#nav-composer', { hasText: /[a-z]/i }).waitFor();
   const root = await page.evaluate(() => ({ dir: document.documentElement.dir, theme: document.documentElement.dataset.theme }));
-  assert.deepEqual(root, { dir: 'ltr', theme: 'dark' });
+  assert.deepEqual(root, { dir: 'ltr', theme: 'light' });
 });
 
 test('signing up: short password, confirmation email, then the app opens', async () => {

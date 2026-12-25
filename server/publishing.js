@@ -9,7 +9,7 @@ import {
   sleep,
 } from './config.js';
 import { firstBusinessId, isDbReady, isUnderMaintenance, pool } from './db.js';
-import { requestPlatformToken } from './oauthHelpers.js';
+import { refreshMetaTokenPayload, requestPlatformToken } from './oauthHelpers.js';
 import { decryptStoredToken, encryptJson, parseWebhookUrl, postWebhook } from './security.js';
 
 // Every channel gets its own result, so a post is only "published" when all of them confirmed it.
@@ -119,6 +119,32 @@ async function publishToInstagram(account, post, caption) {
   return { externalPostId: String(published.id), token };
 }
 
+async function trySilentMetaRefresh(ownerId) {
+  const [rows] = await pool.query(
+    "SELECT * FROM oauth_tokens WHERE owner_id = ? AND platform IN ('facebook', 'instagram') ORDER BY updated_at DESC",
+    [ownerId]
+  );
+  let refreshed = false;
+  for (const row of rows) {
+    try {
+      const payload = decryptStoredToken(row.encrypted_payload);
+      const res = await refreshMetaTokenPayload(payload);
+      if (res?.ok && res.payload) {
+        const now = new Date().toISOString();
+        await pool.query('UPDATE oauth_tokens SET encrypted_payload = ?, updated_at = ? WHERE id = ?', [
+          encryptJson(res.payload),
+          now,
+          row.id,
+        ]);
+        refreshed = true;
+      }
+    } catch {
+      // Ignore individual row failures
+    }
+  }
+  return refreshed;
+}
+
 async function deliverToChannel(account, post, { caption, hashtags, automatic }) {
   if (account.status === 'paused') throw new PublishError('channel_paused');
   if (account.status === 'reconnect_needed') throw new PublishError('reconnect_needed');
@@ -129,7 +155,17 @@ async function deliverToChannel(account, post, { caption, hashtags, automatic })
 
   if (account.oauth_connected && DIRECT_PUBLISH_PLATFORMS.includes(account.platform)) {
     const publish = account.platform === 'facebook' ? publishToFacebook : publishToInstagram;
-    const { externalPostId, token } = await publish(account, post, caption);
+    let published;
+    try {
+      published = await publish(account, post, caption);
+    } catch (err) {
+      if (err instanceof PublishError && err.code === 'reconnect_needed' && (await trySilentMetaRefresh(account.owner_id))) {
+        published = await publish(account, post, caption);
+      } else {
+        throw err;
+      }
+    }
+    const { externalPostId, token } = published;
     const result = { mode: 'meta-graph-live', externalPostId };
     if (post.first_comment) {
       // The post is already live, so a failed comment is a warning and never a reason to publish again
@@ -419,23 +455,51 @@ async function flagReconnect(row, payload) {
   );
 }
 
-// Renews expired tokens at most once a day, which keeps refresh tokens alive and reveals broken links.
-// Meta page tokens do not expire by date: a rejected one is flagged when publishing.
+// Proactively renews tokens BEFORE they expire so users never have to reconnect manually:
+// - Meta (Facebook/Instagram): Page tokens derived from a long-lived user token are permanent,
+//   and we proactively rotate the 60-day user token + re-sync Page tokens every 30 days.
+// - Other platforms (X, YouTube, TikTok, LinkedIn, Snapchat): refreshed proactively once 70% of
+//   their lifetime has elapsed (preserving refresh_token across rotations).
+const META_RENEW_INTERVAL_MS = 30 * 24 * 3600_000;
+
 export async function renewExpiredTokens() {
   if (!isDbReady()) return;
-  const [rows] = await pool.query("SELECT * FROM oauth_tokens WHERE platform NOT IN ('facebook', 'instagram')");
+  const [rows] = await pool.query('SELECT * FROM oauth_tokens');
   for (const row of rows) {
     try {
       const savedAt = Date.parse(row.updated_at);
+      if (!Number.isFinite(savedAt)) continue;
       let payload;
       try {
         payload = decryptStoredToken(row.encrypted_payload);
       } catch {
-        await flagReconnect(row, null);
+        if (row.platform !== 'facebook' && row.platform !== 'instagram') {
+          await flagReconnect(row, null);
+        }
         continue;
       }
+
+      const isMeta = row.platform === 'facebook' || row.platform === 'instagram';
+      if (isMeta) {
+        if (Date.now() < savedAt + META_RENEW_INTERVAL_MS) continue;
+        if (!process.env.META_APP_ID || !process.env.META_APP_SECRET || !payload.access_token) continue;
+        const now = new Date().toISOString();
+        const [claim] = await pool.query('UPDATE oauth_tokens SET updated_at = ? WHERE id = ? AND updated_at = ?', [now, row.id, row.updated_at]);
+        if (!claim.affectedRows) continue;
+        const res = await refreshMetaTokenPayload(payload);
+        if (res?.ok && res.payload) {
+          await pool.query('UPDATE oauth_tokens SET encrypted_payload = ? WHERE id = ? AND updated_at = ?', [encryptJson(res.payload), row.id, now]);
+        } else if (res?.revoked) {
+          await flagReconnect(row, payload);
+        }
+        continue;
+      }
+
       const lifetimeMs = Number(payload.expires_in) * 1000;
-      if (!lifetimeMs || Date.now() < savedAt + Math.max(lifetimeMs, 20 * 3600_000)) continue;
+      const renewAfterMs = lifetimeMs
+        ? Math.min(Math.max(Math.floor(lifetimeMs * 0.7), 10 * 60_000), 20 * 3600_000)
+        : 0;
+      if (!renewAfterMs || Date.now() < savedAt + renewAfterMs) continue;
       const cfg = OAUTH_PROVIDERS[row.platform];
       if (!payload.refresh_token) {
         await flagReconnect(row, payload);
@@ -450,7 +514,12 @@ export async function renewExpiredTokens() {
       const resp = await requestPlatformToken(row.platform, { grant_type: 'refresh_token', refresh_token: payload.refresh_token });
       const fresh = await resp.json().catch(() => ({}));
       if (resp.ok && fresh.access_token) {
-        await pool.query('UPDATE oauth_tokens SET encrypted_payload = ? WHERE id = ? AND updated_at = ?', [encryptJson({ ...payload, ...fresh }), row.id, now]);
+        const merged = {
+          ...payload,
+          ...fresh,
+          refresh_token: fresh.refresh_token || payload.refresh_token,
+        };
+        await pool.query('UPDATE oauth_tokens SET encrypted_payload = ? WHERE id = ? AND updated_at = ?', [encryptJson(merged), row.id, now]);
       } else if (resp.status < 500 && resp.status !== 429) {
         await flagReconnect(row, payload);
       }

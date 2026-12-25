@@ -257,6 +257,8 @@ export async function initDatabase() {
       'users ADD COLUMN email_verified TINYINT NOT NULL DEFAULT 1',
       'users ADD COLUMN verify_hash VARCHAR(64)',
       'users ADD COLUMN verify_expires_at VARCHAR(40)',
+      'businesses ADD COLUMN brand_voice VARCHAR(200)',
+      'businesses ADD COLUMN default_hashtags_json TEXT',
     ]) {
       try {
         await pool.query(`ALTER TABLE ${column}`);

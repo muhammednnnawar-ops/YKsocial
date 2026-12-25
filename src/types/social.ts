@@ -46,6 +46,8 @@ export interface Business {
   timezone: string;
   website?: string;
   description?: string;
+  brandVoice?: string;
+  defaultHashtags?: string[];
   createdAt: string;
   updatedAt: string;
 }

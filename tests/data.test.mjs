@@ -381,3 +381,83 @@ test('the server connects with the default sign-in method of MySQL 8.4', async (
     await db.query(`DROP USER '${user}'@'%'`);
   }
 });
+
+test('editing a business saves brand voice and default hashtags', async () => {
+  const u = await signUp();
+  const bizId = await u.business('Novel Roastery');
+  const updated = await u.patch(`/api/businesses/${bizId}`, {
+    name: 'Novel Specialty Coffee',
+    industry: 'Cafe & Roastery',
+    brandColor: '#0F766E',
+    brandVoice: 'ودود وعملي باللهجة المصرية',
+    defaultHashtags: ['NovelCoffee', '#قهوة_مختصة'],
+  });
+  assert.equal(updated.status, 200);
+  const ws = await u.workspace();
+  const biz = ws.businesses.find((b) => b.id === bizId);
+  assert.equal(biz.name, 'Novel Specialty Coffee');
+  assert.equal(biz.brandVoice, 'ودود وعملي باللهجة المصرية');
+  assert.deepEqual(biz.defaultHashtags, ['#NovelCoffee', '#قهوة_مختصة']);
+});
+
+test('channel organizer moves channels, creates businesses, and OAuth reconnect preserves assignment', async () => {
+  const u = await signUp();
+  const bizA = await u.business('Brand A');
+  const bizB = await u.business('Brand B');
+  await u.link('facebook', bizA);
+  let ws = await u.workspace();
+  assert.ok(ws.accounts.length >= 1, 'OAuth imported at least one Meta channel');
+  const fbAcc = ws.accounts.find((a) => a.platform === 'facebook');
+  assert.equal(fbAcc.businessId, bizA);
+
+  // Move single channel via PATCH /api/accounts/:id
+  const moved = await u.patch(`/api/accounts/${fbAcc.id}`, { businessId: bizB });
+  assert.equal(moved.status, 200);
+  ws = await u.workspace();
+  assert.equal(ws.accounts.find((a) => a.id === fbAcc.id).businessId, bizB);
+
+  // Reconnecting Facebook OAuth under bizA must NOT overwrite the user's manual assignment to bizB
+  await u.link('facebook', bizA);
+  ws = await u.workspace();
+  assert.equal(ws.accounts.find((a) => a.id === fbAcc.id).businessId, bizB, 'OAuth reconnect preserved assigned business');
+
+  // Bulk-assign into a newly created business
+  const bulkRes = await u.post('/api/accounts/bulk-assign', {
+    accountIds: ws.accounts.map((a) => a.id),
+    newBusiness: { name: 'Agency Client X', industry: 'Retail', brandColor: '#2563EB' },
+  });
+  assert.equal(bulkRes.status, 200);
+  assert.equal(bulkRes.json.updatedCount, ws.accounts.length);
+  ws = await u.workspace();
+  for (const acc of ws.accounts) {
+    assert.equal(acc.businessId, bulkRes.json.businessId);
+  }
+});
+
+test('auto-organize creates one business per Facebook page and pairs linked Instagram accounts', async () => {
+  const u = await signUp();
+  await u.link('facebook');
+  const beforeWs = await u.workspace();
+  const fbPages = beforeWs.accounts.filter((a) => a.platform === 'facebook');
+  const igAccounts = beforeWs.accounts.filter((a) => a.platform === 'instagram');
+  assert.ok(fbPages.length >= 1);
+
+  const res = await u.post('/api/businesses/auto-organize', {});
+  assert.equal(res.status, 200);
+  assert.ok(res.json.createdCount >= fbPages.length);
+  assert.ok(res.json.assignedCount >= fbPages.length);
+
+  const afterWs = await u.workspace();
+  const afterFb = afterWs.accounts.filter((a) => a.platform === 'facebook');
+  const afterIg = afterWs.accounts.filter((a) => a.platform === 'instagram');
+  for (const fb of afterFb) {
+    assert.ok(fb.businessId, 'FB page assigned to a business');
+    const biz = afterWs.businesses.find((b) => b.id === fb.businessId);
+    assert.ok(biz, 'Business exists for FB page');
+  }
+  if (igAccounts.length > 0 && afterFb.length === 1) {
+    // When IG is linked to the FB page, auto-organize places it in the same business
+    assert.equal(afterIg[0].businessId, afterFb[0].businessId);
+  }
+});
+

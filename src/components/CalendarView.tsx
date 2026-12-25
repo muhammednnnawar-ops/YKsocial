@@ -3,6 +3,7 @@ import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Edit3,
   List,
   Plus,
@@ -26,6 +27,7 @@ interface CalendarViewProps {
   posts: SocialPost[];
   onScheduleOnDate: (dateStr: string) => void;
   onEditPost: (post: SocialPost) => void;
+  onDuplicatePost?: (post: SocialPost) => void;
   onPublishPost: (post: SocialPost) => void;
   onDeletePost: (postId: string) => void;
   mayEdit: boolean;
@@ -39,6 +41,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   posts,
   onScheduleOnDate,
   onEditPost,
+  onDuplicatePost,
   onPublishPost,
   onDeletePost,
   mayEdit,
@@ -354,10 +357,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 </div>
                 <PublishResults post={post} lang={lang} />
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {editable(post) ? (
                   <button className="btn btn-secondary btn-sm" onClick={() => onEditPost(post)}>
                     <Edit3 size={13} /> {t.actions.edit}
+                  </button>
+                ) : null}
+                {mayEdit && onDuplicatePost ? (
+                  <button
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => onDuplicatePost(post)}
+                    title={lang === 'ar' ? 'نسخ المنشور' : 'Duplicate post'}
+                  >
+                    <Copy size={13} /> {lang === 'ar' ? 'نسخ' : 'Duplicate'}
                   </button>
                 ) : null}
                 {mayPublish && canPublish(post) ? (
@@ -426,6 +438,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   }}
                 >
                   <Edit3 size={14} /> {t.actions.edit}
+                </button>
+              ) : null}
+              {mayEdit && onDuplicatePost ? (
+                <button
+                  className="btn btn-subtle"
+                  onClick={() => {
+                    const target = selectedPost;
+                    setSelectedPost(null);
+                    onDuplicatePost(target);
+                  }}
+                >
+                  <Copy size={14} /> {lang === 'ar' ? 'نسخ المنشور' : 'Duplicate'}
                 </button>
               ) : null}
               {mayPublish && canPublish(selectedPost) ? (

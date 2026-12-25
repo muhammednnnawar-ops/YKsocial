@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Building2,
   Calendar,
   Check,
   Clock,
+  Hash,
   Heart,
   Image as ImageIcon,
   MessageCircle,
@@ -16,6 +18,7 @@ import type { TranslationBundle } from '../i18n/translations';
 import {
   PLATFORM_LIST,
   PLATFORMS,
+  type Business,
   type Language,
   type MediaAsset,
   type PlatformId,
@@ -29,6 +32,7 @@ import { PlatformBadge, PlatformIcon } from './PlatformBadge';
 interface ComposerViewProps {
   t: TranslationBundle;
   lang: Language;
+  activeBusiness?: Business | null;
   accounts: SocialAccount[];
   mediaAssets: MediaAsset[];
   initialMediaUrl?: string;
@@ -80,6 +84,7 @@ function toLocalDateTimeInput(iso?: string): string {
 export const ComposerView: React.FC<ComposerViewProps> = ({
   t,
   lang,
+  activeBusiness,
   accounts,
   mediaAssets,
   initialMediaUrl,
@@ -299,6 +304,27 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
   const activeAccount = accounts.find((a) => a.id === chosenFor(previewPlatform)[0]) || accounts.find((a) => a.platform === previewPlatform);
 
+  const targetChannelNames = selectedPlatforms.flatMap((pid) => {
+    const picked = chosenFor(pid);
+    if (picked.length) {
+      return picked
+        .map((id) => accounts.find((a) => a.id === id)?.displayName)
+        .filter(Boolean) as string[];
+    }
+    const matching = accounts.filter((a) => a.platform === pid && canDeliver(a));
+    if (matching.length === 1) return [matching[0].displayName];
+    return [];
+  });
+
+  const handleInsertBrandHashtags = () => {
+    const brandTags = activeBusiness?.defaultHashtags || [];
+    if (!brandTags.length) return;
+    const existing = new Set(parseHashtags(hashtagsText).map((h) => h.toLowerCase()));
+    const toAdd = brandTags.filter((h) => !existing.has(h.toLowerCase()));
+    if (!toAdd.length) return;
+    setHashtagsText((prev) => [prev.trim(), ...toAdd].filter(Boolean).join(' '));
+  };
+
   return (
     <>
       <div className="page-header">
@@ -312,6 +338,56 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           </button>
         ) : null}
       </div>
+
+      {/* Brand Guard Banner */}
+      {activeBusiness ? (
+        <div
+          className="card"
+          style={{
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            borderInlineStart: `4px solid ${activeBusiness.brandColor || 'var(--accent)'}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <span
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 8,
+                background: activeBusiness.brandColor || 'var(--accent)',
+                color: '#fff',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Building2 size={14} />
+            </span>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+                {lang === 'ar' ? `أنت تنشر باسم النشاط: ${activeBusiness.name}` : `Publishing for Business: ${activeBusiness.name}`}
+              </div>
+              {activeBusiness.brandVoice ? (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {lang === 'ar' ? 'نبرة البراند:' : 'Brand voice:'} {activeBusiness.brandVoice}
+                </div>
+              ) : null}
+            </div>
+          </div>
+          {targetChannelNames.length > 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {lang === 'ar' ? 'القنوات المستهدفة: ' : 'Target pages: '}
+              <strong style={{ color: 'var(--text-primary)' }}>{targetChannelNames.join('، ')}</strong>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="grid-composer">
         {/* Left: Composer Controls */}
@@ -499,7 +575,19 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
             <div className="grid-2">
               <label className="field">
-                <span className="field-label">{t.composer.hashtags}</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span className="field-label">{t.composer.hashtags}</span>
+                  {activeBusiness?.defaultHashtags?.length ? (
+                    <button
+                      type="button"
+                      className="text-link-btn"
+                      style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      onClick={handleInsertBrandHashtags}
+                    >
+                      <Hash size={11} /> {lang === 'ar' ? 'هاشتاجات البراند' : 'Brand tags'}
+                    </button>
+                  ) : null}
+                </div>
                 <input
                   id="composer-hashtags-input"
                   className="input"

@@ -49,7 +49,7 @@ import {
   setWorkspaceId,
   WORKSPACE_DENIED_EVENT,
 } from './lib/api';
-import { clearComposerDraft } from './lib/composerDraft';
+import { clearComposerDraft, storeComposerDraft } from './lib/composerDraft';
 import { mayDuplicate, publishErrorText, summarizePublish, type AiReason, type PublishResponse } from './lib/publishing';
 import {
   closeInAppBrowser,
@@ -100,6 +100,7 @@ interface ToastItem {
 }
 
 const INVITE_KEY = 'novel_social_invite';
+const ALL_BUSINESSES_ID = '__all__';
 
 interface WorkspacePayload {
   workspace?: WorkspaceInfo;
@@ -116,7 +117,7 @@ interface WorkspacePayload {
 
 export const App: React.FC = () => {
   const [lang, setLang] = useState<Language>(() => loadPreference('lang', ['ar', 'en']));
-  const [theme, setTheme] = useState<ThemeMode>(() => loadPreference('theme', ['light', 'dark']));
+  const [theme, setTheme] = useState<ThemeMode>(() => loadPreference('theme', ['dark', 'light']));
   const [section, setSection] = useState<NavSection>('overview');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -155,6 +156,7 @@ export const App: React.FC = () => {
 
   const [composerMediaUrl, setComposerMediaUrl] = useState<string | undefined>();
   const [composerDate, setComposerDate] = useState<string | undefined>();
+  const [composerKey, setComposerKey] = useState(0);
   const [editingPost, setEditingPost] = useState<SocialPost | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -189,8 +191,8 @@ export const App: React.FC = () => {
           if (!silent) {
             pushToast(
               lang === 'ar'
-                ? `التطبيق على أحدث إصدار (v${installed?.versionName || latest?.version || '2.1.0'})`
-                : `You are on the latest version (v${installed?.versionName || latest?.version || '2.1.0'})`
+                ? `التطبيق على أحدث إصدار (v${installed?.versionName || latest?.version || '2.7.0'})`
+                : `You are on the latest version (v${installed?.versionName || latest?.version || '2.7.0'})`
             );
           }
         }
@@ -252,6 +254,8 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#111317' : '#F6F3ED');
     syncNativeStatusBar(theme);
     savePreference('theme', theme);
   }, [theme]);
@@ -566,21 +570,25 @@ export const App: React.FC = () => {
   const allTeam = user ? liveTeam : PREVIEW_TEAM;
   const allLogs = user ? liveLogs : PREVIEW_LOGS;
 
+  const isAllBusinessesMode = selectedBusinessId === ALL_BUSINESSES_ID && allBusinesses.length > 1;
+
   const activeBusiness = useMemo(() => {
     if (!allBusinesses.length) return null;
+    if (isAllBusinessesMode) return allBusinesses[0];
     return allBusinesses.find((b) => b.id === selectedBusinessId) || allBusinesses[0];
-  }, [allBusinesses, selectedBusinessId]);
+  }, [allBusinesses, isAllBusinessesMode, selectedBusinessId]);
 
   const activeBusinessId = activeBusiness?.id || '';
+  const switcherBusinessValue = isAllBusinessesMode ? ALL_BUSINESSES_ID : activeBusinessId;
   const isFirstBusiness = Boolean(allBusinesses[0] && allBusinesses[0].id === activeBusinessId);
 
   const belongsToActive = useCallback(
     (item: { businessId?: string }) => {
-      if (!activeBusinessId) return true;
+      if (isAllBusinessesMode || !activeBusinessId) return true;
       if (item.businessId) return item.businessId === activeBusinessId;
       return isFirstBusiness;
     },
-    [activeBusinessId, isFirstBusiness]
+    [activeBusinessId, isAllBusinessesMode, isFirstBusiness]
   );
 
   const accounts = useMemo(() => allAccounts.filter(belongsToActive), [allAccounts, belongsToActive]);
@@ -686,6 +694,8 @@ export const App: React.FC = () => {
     timezone: string;
     website?: string;
     description?: string;
+    brandVoice?: string;
+    defaultHashtags?: string[];
   }) => {
     if (!ensureSignedIn()) return;
     try {
@@ -706,6 +716,103 @@ export const App: React.FC = () => {
       pushToast(lang === 'ar' ? `تعذر حفظ البيزنس: ${msg}` : `Could not create business: ${msg}`);
       throw err;
     }
+  };
+
+  const handleUpdateBusiness = async (
+    id: string,
+    payload: {
+      name: string;
+      industry: string;
+      brandColor: string;
+      timezone: string;
+      website?: string;
+      description?: string;
+      brandVoice?: string;
+      defaultHashtags?: string[];
+    }
+  ) => {
+    if (!ensureSignedIn() || id.startsWith('preview-')) return;
+    try {
+      await apiRequest(`/api/businesses/${id}`, {
+        method: 'PATCH',
+        body: payload,
+      });
+      await refreshWorkspace();
+      triggerHaptic(false);
+      pushToast(
+        lang === 'ar'
+          ? `تم تحديث بيانات "${payload.name}"`
+          : `Updated "${payload.name}"`
+      );
+    } catch (err) {
+      const msg = publishErrorText(err, lang, 'Error');
+      pushToast(lang === 'ar' ? `تعذر تحديث البيزنس: ${msg}` : `Could not update business: ${msg}`);
+      throw err;
+    }
+  };
+
+  const handleBulkAssignChannels = async (payload: {
+    accountIds: string[];
+    businessId?: string;
+    newBusiness?: { name: string; industry: string; brandColor: string };
+  }) => {
+    if (!ensureSignedIn()) return;
+    try {
+      const res = await apiRequest<{ updatedCount: number; businessId: string; businessName?: string }>(
+        '/api/accounts/bulk-assign',
+        { method: 'POST', body: payload }
+      );
+      await refreshWorkspace();
+      if (res.businessId) setSelectedBusinessId(res.businessId);
+      triggerHaptic(false);
+      pushToast(
+        lang === 'ar'
+          ? `تم نقل ${res.updatedCount} قناة إلى "${res.businessName || 'النشاط التجاري'}" بنجاح`
+          : `Moved ${res.updatedCount} channel(s) to "${res.businessName || 'business'}"`
+      );
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Could not organize channels'));
+      throw err;
+    }
+  };
+
+  const handleAutoOrganize = async (accountIds?: string[]) => {
+    if (!ensureSignedIn()) return;
+    try {
+      const res = await apiRequest<{ createdCount: number; assignedCount: number }>(
+        '/api/businesses/auto-organize',
+        { method: 'POST', body: accountIds?.length ? { accountIds } : {} }
+      );
+      await refreshWorkspace();
+      triggerHaptic(false);
+      pushToast(
+        res.createdCount > 0
+          ? lang === 'ar'
+            ? `تم إنشاء ${res.createdCount} نشاط تجاري وتنظيم ${res.assignedCount} قناة تلقائياً!`
+            : `Created ${res.createdCount} business(es) and organized ${res.assignedCount} channel(s)!`
+          : lang === 'ar'
+            ? 'كل الصفحات والقنوات منظمة بالفعل على أنشطة تجارية.'
+            : 'All pages and channels are already organized.'
+      );
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Auto-organize failed'));
+      throw err;
+    }
+  };
+
+  const handleMoveChannelBusiness = async (acc: SocialAccount, businessId: string) => {
+    if (!ensureSignedIn() || acc.id.startsWith('preview-')) return;
+    const done = await attempt(() =>
+      apiRequest(`/api/accounts/${acc.id}`, { method: 'PATCH', body: { businessId } })
+    );
+    if (!done) return;
+    await refreshWorkspace();
+    const targetName = allBusinesses.find((b) => b.id === businessId)?.name;
+    pushToast(
+      lang === 'ar'
+        ? `تم نقل "${acc.displayName}" إلى "${targetName || 'النشاط المحدد'}"`
+        : `Moved "${acc.displayName}" to "${targetName || 'selected business'}"`
+    );
   };
 
   const handleDeleteBusiness = async (id: string) => {
@@ -731,6 +838,32 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleDuplicatePost = (post: SocialPost) => {
+    setEditingPost(null);
+    setComposerMediaUrl(undefined);
+    setComposerDate(undefined);
+    const suffix = lang === 'ar' ? ' (نسخة)' : ' (Copy)';
+    storeComposerDraft({
+      title: post.title ? `${post.title}${suffix}` : '',
+      content: post.content || '',
+      hashtagsText: (post.hashtags || []).join(' '),
+      campaign: post.campaign || '',
+      firstComment: post.firstComment || '',
+      mediaUrl: post.mediaUrl || '',
+      mediaType: post.mediaType || 'none',
+      scheduleInput: '',
+      selectedPlatforms: post.platforms?.length ? post.platforms : ['facebook', 'instagram'],
+      chosenChannels: post.channelIds || {},
+    });
+    setComposerKey((k) => k + 1);
+    navigate('composer');
+    pushToast(
+      lang === 'ar'
+        ? 'تم نسخ المنشور إلى الاستوديو — عدّله وانشره أو جدوِله الآن'
+        : 'Post copied to Composer — edit and publish or schedule'
+    );
+  };
+
   const handleSavePost = async (
     payload: {
       id?: string;
@@ -751,11 +884,18 @@ export const App: React.FC = () => {
     if (!ensureSignedIn()) return false;
     try {
       let targetPostId = payload.id;
+      let resolvedBusinessId =
+        activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '';
+      if (isAllBusinessesMode && payload.channelIds) {
+        const pickedIds = Object.values(payload.channelIds).flat().filter(Boolean) as string[];
+        const matchedAccount = allAccounts.find((a) => pickedIds.includes(a.id) && a.businessId);
+        if (matchedAccount?.businessId) resolvedBusinessId = matchedAccount.businessId;
+      }
       const body = {
         ...payload,
         // Saved as a draft first, so the scheduler cannot pick it up while it is being published
         status: publishImmediately ? 'draft' : payload.status,
-        businessId: activeBusinessId && !activeBusinessId.startsWith('preview-') ? activeBusinessId : '',
+        businessId: resolvedBusinessId,
       };
 
       if (targetPostId && !targetPostId.startsWith('preview-')) {
@@ -880,6 +1020,8 @@ export const App: React.FC = () => {
           ...params,
           language: params.language || lang,
           businessName: activeBusiness?.name || 'Novel Social',
+          brandVoice: activeBusiness?.brandVoice || '',
+          defaultHashtags: activeBusiness?.defaultHashtags || [],
         },
       });
       return {
@@ -931,6 +1073,7 @@ export const App: React.FC = () => {
           platform: item.platform,
           language: lang,
           businessName: activeBusiness?.name || 'Novel Social',
+          brandVoice: activeBusiness?.brandVoice || '',
         },
       });
       return { suggestions: res.suggestions || [], templateReason: res.reason };
@@ -1247,18 +1390,29 @@ export const App: React.FC = () => {
       <div className="biz-switcher">
         <span
           className="biz-switcher-dot"
-          style={{ background: activeBusiness?.brandColor || 'var(--accent)' }}
+          style={{
+            background: isAllBusinessesMode
+              ? 'linear-gradient(135deg, var(--accent), var(--emerald))'
+              : activeBusiness?.brandColor || 'var(--accent)',
+          }}
         />
         <select
           id="business-switcher-select"
           className="select biz-switcher-select"
-          value={activeBusinessId}
+          value={switcherBusinessValue}
           aria-label={t.businesses.activeLabel}
           onChange={(e) => {
             triggerHaptic(true);
             setSelectedBusinessId(e.target.value);
           }}
         >
+          {allBusinesses.length > 1 ? (
+            <option value={ALL_BUSINESSES_ID}>
+              {lang === 'ar'
+                ? `كل الأنشطة التجارية (${allBusinesses.length})`
+                : `All Businesses (${allBusinesses.length})`}
+            </option>
+          ) : null}
           {allBusinesses.map((biz) => (
             <option key={biz.id} value={biz.id}>
               {biz.name}
@@ -1813,6 +1967,7 @@ export const App: React.FC = () => {
           {section === 'businesses' && (
             <BusinessesView
               t={t}
+              lang={lang}
               businesses={allBusinesses}
               activeBusinessId={activeBusinessId}
               allAccounts={allAccounts}
@@ -1823,15 +1978,20 @@ export const App: React.FC = () => {
                 pushToast(lang === 'ar' ? 'تم التبديل للبيزنس بنجاح' : 'Switched active business');
               }}
               onCreateBusiness={handleCreateBusiness}
+              onUpdateBusiness={handleUpdateBusiness}
               onDeleteBusiness={handleDeleteBusiness}
+              onBulkAssignChannels={handleBulkAssignChannels}
+              onAutoOrganize={handleAutoOrganize}
               mayManage={may('owner')}
             />
           )}
 
           {section === 'composer' && (
             <ComposerView
+              key={composerKey}
               t={t}
               lang={lang}
+              activeBusiness={isAllBusinessesMode ? null : activeBusiness}
               accounts={accounts}
               mediaAssets={mediaAssets}
               initialMediaUrl={composerMediaUrl}
@@ -1862,6 +2022,7 @@ export const App: React.FC = () => {
                 setEditingPost(post);
                 navigate('composer');
               }}
+              onDuplicatePost={handleDuplicatePost}
               onPublishPost={handlePublishExistingPost}
               onDeletePost={handleDeletePost}
               mayEdit={may('content')}
@@ -1909,6 +2070,7 @@ export const App: React.FC = () => {
               t={t}
               lang={lang}
               accounts={accounts}
+              businesses={allBusinesses}
               integrations={integrations}
               onAddChannel={handleAddChannel}
               onStartOAuth={handleStartOAuth}
@@ -1916,6 +2078,8 @@ export const App: React.FC = () => {
               onToggleStatus={handleToggleChannelStatus}
               onToggleAutoPublish={handleToggleAutoPublish}
               onSaveWebhook={handleSaveWebhook}
+              onMoveChannelBusiness={handleMoveChannelBusiness}
+              onOpenBusinesses={() => navigate('businesses')}
               onDeleteChannel={handleDeleteChannel}
               mayLink={may('owner')}
               onSaveServerUrl={(url) =>

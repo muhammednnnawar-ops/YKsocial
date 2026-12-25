@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Building2,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -7,11 +8,14 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FolderKanban,
   Link2,
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Server,
+  Settings,
   Smartphone,
   Trash2,
 } from 'lucide-react';
@@ -24,6 +28,7 @@ import {
 } from '../lib/capacitorBridge';
 import {
   PLATFORM_LIST,
+  type Business,
   type Language,
   type PlatformId,
   type SocialAccount,
@@ -91,6 +96,7 @@ interface ChannelsViewProps {
   t: TranslationBundle;
   lang: Language;
   accounts: SocialAccount[];
+  businesses?: Business[];
   integrations: PlatformIntegrationStatus[];
   onAddChannel: (payload: {
     platform: PlatformId;
@@ -105,6 +111,8 @@ interface ChannelsViewProps {
   onToggleStatus: (acc: SocialAccount) => Promise<void>;
   onToggleAutoPublish: (acc: SocialAccount) => Promise<void>;
   onSaveWebhook: (acc: SocialAccount, webhookUrl: string) => Promise<void>;
+  onMoveChannelBusiness?: (acc: SocialAccount, businessId: string) => Promise<void>;
+  onOpenBusinesses?: () => void;
   onDeleteChannel: (id: string) => Promise<void>;
   /** Linking an account with OAuth stores its token under the owner, so only the owner may do it. */
   mayLink: boolean;
@@ -115,6 +123,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   t,
   lang,
   accounts,
+  businesses = [],
   integrations,
   onAddChannel,
   onStartOAuth,
@@ -122,6 +131,8 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   onToggleStatus,
   onToggleAutoPublish,
   onSaveWebhook,
+  onMoveChannelBusiness,
+  onOpenBusinesses,
   onDeleteChannel,
   mayLink,
   onSaveServerUrl,
@@ -137,6 +148,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   const [serverInput, setServerInput] = useState(() => getCustomServerUrl());
   const [runningCron, setRunningCron] = useState(false);
   const [expandedPlatform, setExpandedPlatform] = useState<PlatformId | null>(null);
+  const [showAdvancedDev, setShowAdvancedDev] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const runtime = getRuntimePlatform();
@@ -194,26 +206,20 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           <h1 className="page-title">{t.channels.title}</h1>
           <p className="page-subtitle">
             {isAr
-              ? `تم ربط ${connectedPlatformsCount} من أصل ${PLATFORM_LIST.length} منصات سوشيال ميديا لهذا البيزنس.`
-              : `${connectedPlatformsCount} of ${PLATFORM_LIST.length} social platforms connected for this business.`}
+              ? `تم ربط ${connectedPlatformsCount} من أصل ${PLATFORM_LIST.length} منصات سوشيال ميديا — مع تجديد تلقائي للتوكنات.`
+              : `${connectedPlatformsCount} of ${PLATFORM_LIST.length} social platforms connected — with automatic token renewal.`}
           </p>
         </div>
         <div className="page-header-actions">
-          <button
-            id="channels-run-scheduler-btn"
-            className="btn btn-secondary"
-            disabled={runningCron}
-            onClick={async () => {
-              setRunningCron(true);
-              try {
-                await onRunScheduler();
-              } finally {
-                setRunningCron(false);
-              }
-            }}
-          >
-            <Clock size={15} /> {runningCron ? '...' : t.actions.runScheduler}
-          </button>
+          {mayLink && onOpenBusinesses && accounts.length > 0 ? (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={onOpenBusinesses}
+            >
+              <FolderKanban size={15} /> {isAr ? 'تنظيم الصفحات بالأنشطة' : 'Organize by Business'}
+            </button>
+          ) : null}
           <button id="channels-add-btn" className="btn btn-primary" onClick={() => setShowAdd(true)}>
             <Plus size={15} /> {t.actions.addChannel}
           </button>
@@ -383,6 +389,26 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   <div className="mono" style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
                     {acc.handle}
                   </div>
+                  {acc.oauthConnected && acc.status === 'connected' ? (
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        fontSize: 11.5,
+                        color: 'var(--emerald)',
+                        marginTop: 5,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <RefreshCw size={11} />
+                      <span>
+                        {DIRECT_PUBLISH_PLATFORMS.includes(acc.platform)
+                          ? isAr ? 'توكن دائم • تجديد تلقائي نشط' : 'Permanent token • Auto-renew active'
+                          : isAr ? 'تجديد تلقائي للتوكن نشط' : 'Auto-renew active'}
+                      </span>
+                    </div>
+                  ) : null}
                   {acc.webhookUrl ? (
                     <div
                       className="mono"
@@ -438,6 +464,27 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   )}
                 </div>
 
+                {mayLink && onMoveChannelBusiness && businesses.length > 0 ? (
+                  <label className="field" style={{ gap: 4 }}>
+                    <span className="field-label" style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Building2 size={12} /> {isAr ? 'النشاط التجاري' : 'Assigned Business'}
+                    </span>
+                    <select
+                      className="select"
+                      style={{ paddingTop: 6, paddingBottom: 6, fontSize: 12.5 }}
+                      value={acc.businessId || ''}
+                      onChange={(e) => onMoveChannelBusiness(acc, e.target.value)}
+                    >
+                      <option value="">{isAr ? 'غير مصنّف (الافتراضي)' : 'Unassigned (Default)'}</option>
+                      {businesses.map((biz) => (
+                        <option key={biz.id} value={biz.id}>
+                          {biz.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+
                 <label
                   style={{
                     display: 'flex',
@@ -488,61 +535,101 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         </section>
       ) : null}
 
-      {/* Custom Server URL & Android Sync */}
-      <div className="grid-2">
-        <section className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Server size={18} style={{ color: 'var(--accent)' }} />
-            <h2 className="card-title">{t.channels.serverUrlTitle}</h2>
-          </div>
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-            {t.channels.serverUrlDesc}
-          </p>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input
-              id="custom-server-url-input"
-              className="input mono"
-              style={{ flex: 1, minWidth: 180 }}
-              dir="ltr"
-              value={serverInput}
-              onChange={(e) => setServerInput(e.target.value)}
-              placeholder={t.channels.serverUrlPlaceholder}
-            />
-            <button className="btn btn-primary btn-sm" onClick={handleServerSave}>
-              {t.actions.save}
-            </button>
-          </div>
-        </section>
-
-        <section className="card card-pad" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          <div
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 12,
-              background: 'var(--emerald-soft)',
-              color: 'var(--emerald)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <Smartphone size={22} />
-          </div>
-          <div style={{ flex: 1, minWidth: 170 }}>
-            <h2 className="card-title" style={{ marginBottom: 4 }}>
-              {t.channels.androidSectionTitle}
-            </h2>
-            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-              {t.channels.androidSectionDesc}
-            </p>
-          </div>
-          <span className="status-pill status-connected">
-            {runtime === 'android' ? t.banners.androidReady : t.banners.webMode}
+      {/* Collapsible Advanced / Developer Settings */}
+      <section className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <button
+          type="button"
+          className="platform-dev-toggle"
+          style={{ padding: 0, border: 'none', background: 'transparent' }}
+          onClick={() => setShowAdvancedDev((v) => !v)}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14, color: 'var(--text-primary)' }}>
+            <Settings size={16} style={{ color: 'var(--accent)' }} />
+            <span>{isAr ? 'إعدادات متقدمة (السيرفر، المجدول اليدوي، ومزامنة الموبايل)' : 'Advanced Settings (Server URL, Manual Scheduler & Mobile Sync)'}</span>
           </span>
-        </section>
-      </div>
+          {showAdvancedDev ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </button>
+
+        {showAdvancedDev ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 6 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '10px 12px', borderRadius: 10, background: 'var(--bg-subtle)' }}>
+              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                {isAr ? 'تشغيل فحص المنشورات المجدولة المستحقة يدوياً الآن' : 'Manually trigger due scheduled posts check now'}
+              </span>
+              <button
+                id="channels-run-scheduler-btn"
+                className="btn btn-secondary btn-sm"
+                disabled={runningCron}
+                onClick={async () => {
+                  setRunningCron(true);
+                  try {
+                    await onRunScheduler();
+                  } finally {
+                    setRunningCron(false);
+                  }
+                }}
+              >
+                <Clock size={14} /> {runningCron ? '...' : t.actions.runScheduler}
+              </button>
+            </div>
+
+            <div className="grid-2">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 14, borderRadius: 12, border: '1px solid var(--border-hairline)', background: 'var(--bg-subtle)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <Server size={18} style={{ color: 'var(--accent)' }} />
+                  <h3 className="card-title" style={{ fontSize: 14.5 }}>{t.channels.serverUrlTitle}</h3>
+                </div>
+                <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                  {t.channels.serverUrlDesc}
+                </p>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    id="custom-server-url-input"
+                    className="input mono"
+                    style={{ flex: 1, minWidth: 180 }}
+                    dir="ltr"
+                    value={serverInput}
+                    onChange={(e) => setServerInput(e.target.value)}
+                    placeholder={t.channels.serverUrlPlaceholder}
+                  />
+                  <button className="btn btn-primary btn-sm" onClick={handleServerSave}>
+                    {t.actions.save}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', padding: 14, borderRadius: 12, border: '1px solid var(--border-hairline)', background: 'var(--bg-subtle)' }}>
+                <div
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 12,
+                    background: 'var(--emerald-soft)',
+                    color: 'var(--emerald)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Smartphone size={22} />
+                </div>
+                <div style={{ flex: 1, minWidth: 170 }}>
+                  <h3 className="card-title" style={{ marginBottom: 4, fontSize: 14.5 }}>
+                    {t.channels.androidSectionTitle}
+                  </h3>
+                  <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                    {t.channels.androidSectionDesc}
+                  </p>
+                </div>
+                <span className="status-pill status-connected">
+                  {runtime === 'android' ? t.banners.androidReady : t.banners.webMode}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </section>
 
       {showAdd ? (
         <div className="modal-backdrop" onClick={() => setShowAdd(false)}>

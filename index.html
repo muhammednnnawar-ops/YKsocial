@@ -1,16 +1,27 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no"
     />
-    <meta name="theme-color" content="#F6F3ED" />
+    <meta name="theme-color" content="#111317" />
     <meta
       name="description"
-      content="Novel Social — منصة إدارة قنوات السوشيال ميديا من شركة Novel. حضور رقمي له اتجاه واضح عبر فيسبوك، إنستجرام، تيك توك، X، لينكدإن، ويوتيوب."
+      content="Novel Social — منصة إدارة قنوات السوشيال ميديا من شركة Novel. حضور رقمي له اتجاه واضح عبر فيسبوك، إنستجرام، تيك توك، X، لينكدإن، يوتيوب، وسناب شات."
     />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('novel_social_theme');
+          var theme = t === 'light' || t === 'dark' ? t : 'dark';
+          document.documentElement.setAttribute('data-theme', theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#111317' : '#F6F3ED');
+        } catch (e) {}
+      })();
+    </script>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
