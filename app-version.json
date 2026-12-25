@@ -1,8 +1,8 @@
 {
-  "version": "2.9.0",
-  "versionCode": 10,
+  "version": "2.9.1",
+  "versionCode": 11,
   "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
-  "releaseNotesAr": "النشر المباشر عبر API لمنصات X (تويتر) وLinkedIn وTikTok وYouTube، قائمة النشر الذكية (Smart Queue) بأقرب خانة فاضية، اقتراح أفضل وقت للنشر من بياناتك الحقيقية، وتكييف النص بالذكاء الاصطناعي لكل منصة بضغطة واحدة.",
-  "releaseNotesEn": "Direct native API publishing for X, LinkedIn, TikTok & YouTube, Smart Content Queue with collision-free auto-slotting, data-driven Optimal Send Times, and 1-click AI per-platform caption rewrite.",
+  "releaseNotesAr": "إصلاح كامل لشكل نافذة التحديث على الموبايل بحيث تفتح فوق الصفحة بشكل أنيق بدون التأثير على تخطيط الشاشة، مع كل مميزات النشر المباشر لـ 6 منصات وقائمة النشر الذكية والذكاء الاصطناعي.",
+  "releaseNotesEn": "Fixed in-app update modal overlay on mobile so it displays cleanly as a full bottom sheet without squishing the page, plus all v2.9 direct API publishing, Smart Queue, Optimal Send Times & AI rewrite features.",
   "forceUpdate": false
 }

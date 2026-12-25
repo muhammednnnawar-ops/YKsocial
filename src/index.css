@@ -940,8 +940,10 @@ select {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(12, 14, 18, 0.55);
-  z-index: 70;
+  background: rgba(12, 14, 18, 0.62);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  z-index: 80;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1598,7 +1600,8 @@ select {
     align-items: flex-end;
     padding: 0;
   }
-  .modal-card {
+  .modal-card,
+  .auth-modal-card {
     max-width: 100%;
     max-height: 90vh;
     border-radius: 20px 20px 0 0;

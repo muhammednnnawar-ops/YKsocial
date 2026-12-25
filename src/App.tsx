@@ -1783,22 +1783,24 @@ export const App: React.FC = () => {
     const notes = lang === 'ar' ? availableUpdate.releaseNotesAr : availableUpdate.releaseNotesEn;
     return (
       <div
-        className="auth-modal-backdrop"
+        className="modal-backdrop"
+        role="dialog"
+        aria-modal="true"
         onClick={() => {
           if (!availableUpdate.forceUpdate && !updatingApp) setUpdateModalOpen(false);
         }}
       >
         <div
-          className="auth-modal-card"
-          style={{ maxWidth: 420 }}
+          className="modal-card auth-modal-card"
           onClick={(e) => e.stopPropagation()}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
               <div
                 style={{
                   width: 40,
                   height: 40,
+                  flexShrink: 0,
                   borderRadius: 12,
                   background: 'var(--accent-soft)',
                   color: 'var(--accent)',
@@ -1809,7 +1811,7 @@ export const App: React.FC = () => {
               >
                 <Download size={20} />
               </div>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <h2 style={{ fontSize: 17, fontWeight: 800, margin: 0 }}>
                   {lang === 'ar' ? 'تحديث جديد متاح!' : 'New Update Available!'}
                 </h2>
@@ -1822,6 +1824,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="icon-btn"
+                style={{ flexShrink: 0 }}
                 onClick={() => setUpdateModalOpen(false)}
                 aria-label="Close"
               >
@@ -1899,7 +1902,7 @@ export const App: React.FC = () => {
             </div>
           ) : null}
 
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
             {!availableUpdate.forceUpdate && !updatingApp ? (
               <button
                 type="button"
@@ -1912,6 +1915,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary"
+              style={{ flex: '1 1 auto' }}
               disabled={updatingApp}
               onClick={handleInstallUpdate}
             >
@@ -2106,7 +2110,7 @@ export const App: React.FC = () => {
         <main className="page-container">
           {availableUpdate ? (
             <div role="status" className="banner banner-accent" style={{ padding: '12px 14px' }}>
-              <div style={{ flex: 1, minWidth: 180 }}>
+              <div style={{ flex: '1 1 200px', minWidth: 0 }}>
                 <strong style={{ display: 'block', fontSize: 13.5 }}>
                   {lang === 'ar'
                     ? `يتوفر تحديث جديد لتطبيق Novel Social (الإصدار v${availableUpdate.version})`
