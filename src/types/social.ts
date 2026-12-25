@@ -48,6 +48,7 @@ export interface Business {
   description?: string;
   brandVoice?: string;
   defaultHashtags?: string[];
+  publishingPaused?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -92,6 +93,13 @@ export interface PublishResult {
   at?: string;
 }
 
+export type PostFormat = 'post' | 'carousel' | 'reel' | 'story';
+
+export interface PlatformOverride {
+  content?: string;
+  firstComment?: string;
+}
+
 export interface SocialPost {
   id: string;
   ownerId: string;
@@ -103,24 +111,33 @@ export interface SocialPost {
   scheduledAt?: string;
   publishedAt?: string;
   mediaUrl?: string;
+  mediaUrls?: string[];
   mediaType: 'none' | 'image' | 'video' | 'carousel';
+  postFormat?: PostFormat;
   hashtags: string[];
   campaign?: string;
   firstComment?: string;
   approvalNote?: string;
   channelIds?: Partial<Record<PlatformId, string[]>>;
+  platformOverrides?: Partial<Record<PlatformId, PlatformOverride>>;
   publishResults?: PublishResult[];
   metrics: PostMetrics;
   createdAt: string;
   updatedAt: string;
 }
 
+export type InboxCategory = 'general' | 'inquiry' | 'complaint' | 'lead' | 'praise';
+
 export interface InboxItem {
   id: string;
   ownerId: string;
   businessId?: string;
+  channelId?: string;
   platform: PlatformId;
   type: 'comment' | 'dm' | 'mention' | 'review';
+  sourceType?: 'manual' | 'webhook' | 'meta_comment' | 'meta_dm';
+  category?: InboxCategory;
+  assignedTo?: string;
   senderName: string;
   senderHandle: string;
   message: string;
@@ -132,6 +149,15 @@ export interface InboxItem {
   replyStatus?: 'sent' | 'saved' | 'failed';
   canReply?: boolean;
   createdAt: string;
+}
+
+export interface ApprovalLink {
+  id: string;
+  businessId?: string;
+  title: string;
+  expiresAt: string;
+  createdAt: string;
+  url?: string;
 }
 
 export interface MediaAsset {

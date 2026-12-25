@@ -1,23 +1,36 @@
 import React, { useMemo, useState } from 'react';
-import { Archive, MessageSquarePlus, Search, Send, Sparkles } from 'lucide-react';
+import { Archive, MessageSquarePlus, RefreshCw, Search, Send, Sparkles, Tag, UserCheck } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
 import {
   PLATFORM_LIST,
+  type InboxCategory,
   type InboxItem,
   type Language,
   type PlatformId,
+  type TeamMember,
 } from '../types/social';
 import { PlatformBadge } from './PlatformBadge';
 import { templateNotice, type AiReason } from '../lib/publishing';
+
+const CATEGORY_LABELS: Record<InboxCategory, { ar: string; en: string }> = {
+  general: { ar: 'عام', en: 'General' },
+  inquiry: { ar: 'استفسار', en: 'Inquiry' },
+  lead: { ar: 'طلب شراء', en: 'Sales Lead' },
+  complaint: { ar: 'شكوى', en: 'Complaint' },
+  praise: { ar: 'إشادة', en: 'Praise' },
+};
 
 interface InboxViewProps {
   t: TranslationBundle;
   lang: Language;
   items: InboxItem[];
+  teamMembers?: TeamMember[];
   mayReply: boolean;
   /** Resolves to true once the reply is stored, whether or not it could be sent. */
   onReply: (item: InboxItem, replyText: string) => Promise<boolean>;
   onArchive: (item: InboxItem) => Promise<void>;
+  onSyncInbox?: () => Promise<void>;
+  onUpdateMeta?: (item: InboxItem, patch: { assignedTo?: string; category?: InboxCategory }) => Promise<void>;
   onSuggestReplies: (item: InboxItem) => Promise<{ suggestions: string[]; templateReason?: AiReason }>;
   onCreateMessage: (payload: {
     platform: PlatformId;
@@ -33,18 +46,23 @@ export const InboxView: React.FC<InboxViewProps> = ({
   t,
   lang,
   items,
+  teamMembers = [],
   mayReply,
   onReply,
   onArchive,
+  onSyncInbox,
+  onUpdateMeta,
   onSuggestReplies,
   onCreateMessage,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'unread' | 'replied' | 'archived'>('all');
   const [platformFilter, setPlatformFilter] = useState<PlatformId | 'all'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<InboxCategory | 'all'>('all');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(items[0]?.id || null);
   const [replyDraft, setReplyDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [templateReason, setTemplateReason] = useState<AiReason | null>(null);
@@ -61,14 +79,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
     return items.filter((item) => {
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
       if (platformFilter !== 'all' && item.platform !== platformFilter) return false;
+      if (categoryFilter !== 'all' && (item.category || 'general') !== categoryFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
-        const hay = `${item.senderName} ${item.senderHandle} ${item.message}`.toLowerCase();
+        const hay = `${item.senderName} ${item.senderHandle} ${item.message} ${item.assignedTo || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [items, statusFilter, platformFilter, search]);
+  }, [items, statusFilter, platformFilter, categoryFilter, search]);
 
   const isAr = lang === 'ar';
   const activeItem = filtered.find((i) => i.id === selectedId) || filtered[0] || null;
@@ -126,9 +145,29 @@ export const InboxView: React.FC<InboxViewProps> = ({
           <h1 className="page-title">{t.inbox.title}</h1>
           <p className="page-subtitle">{t.inbox.subtitle}</p>
         </div>
-        {mayReply ? <button id="inbox-add-btn" className="btn btn-secondary" onClick={() => setShowAdd(true)}>
-          <MessageSquarePlus size={15} /> {t.inbox.addMessage}
-        </button> : null}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {mayReply && onSyncInbox ? (
+            <button
+              id="inbox-sync-meta-btn"
+              className="btn btn-primary"
+              disabled={syncing}
+              onClick={async () => {
+                setSyncing(true);
+                await onSyncInbox().finally(() => setSyncing(false));
+              }}
+            >
+              <RefreshCw size={15} />{' '}
+              {syncing
+                ? isAr ? 'جاري السحب...' : 'Syncing...'
+                : isAr ? 'مزامنة تعليقات ورسائل Meta' : 'Sync Meta Comments & DMs'}
+            </button>
+          ) : null}
+          {mayReply ? (
+            <button id="inbox-add-btn" className="btn btn-secondary" onClick={() => setShowAdd(true)}>
+              <MessageSquarePlus size={15} /> {t.inbox.addMessage}
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div className="card card-pad" style={{ padding: '12px 16px' }}>
@@ -148,7 +187,21 @@ export const InboxView: React.FC<InboxViewProps> = ({
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <select
               className="select"
-              style={{ width: 150 }}
+              style={{ width: 135 }}
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value as InboxCategory | 'all')}
+              aria-label={isAr ? 'تصفية حسب التصنيف' : 'Filter by category'}
+            >
+              <option value="all">{isAr ? 'كل التصنيفات' : 'All categories'}</option>
+              {(Object.keys(CATEGORY_LABELS) as InboxCategory[]).map((cat) => (
+                <option key={cat} value={cat}>
+                  {isAr ? CATEGORY_LABELS[cat].ar : CATEGORY_LABELS[cat].en}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select"
+              style={{ width: 145 }}
               value={platformFilter}
               onChange={(e) => setPlatformFilter(e.target.value as PlatformId | 'all')}
             >
@@ -159,7 +212,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 </option>
               ))}
             </select>
-            <div style={{ position: 'relative', width: 220 }}>
+            <div style={{ position: 'relative', width: 210 }}>
               <Search
                 size={14}
                 style={{
@@ -197,14 +250,21 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 onClick={() => {
                   setSelectedId(item.id);
                   setAiSuggestions([]);
-      setTemplateReason(null);
+                  setTemplateReason(null);
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <PlatformBadge platform={item.platform} lang={lang} compact />
-                  <span className={`status-pill status-${item.sentiment}`}>
-                    {t.inbox.sentiments[item.sentiment]}
-                  </span>
+                  <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                    {item.category && item.category !== 'general' ? (
+                      <span className="chip" style={{ fontSize: 10.5, padding: '2px 6px' }}>
+                        {isAr ? CATEGORY_LABELS[item.category].ar : CATEGORY_LABELS[item.category].en}
+                      </span>
+                    ) : null}
+                    <span className={`status-pill status-${item.sentiment}`}>
+                      {t.inbox.sentiments[item.sentiment]}
+                    </span>
+                  </div>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
                   <strong style={{ fontSize: 14 }}>{item.senderName}</strong>
@@ -223,6 +283,11 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 >
                   {item.message}
                 </div>
+                {item.assignedTo ? (
+                  <div style={{ fontSize: 11, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <UserCheck size={11} /> {item.assignedTo}
+                  </div>
+                ) : null}
               </button>
             ))
           )}
@@ -250,32 +315,76 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         {activeItem.senderHandle}
                       </span>
                     </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                       <PlatformBadge platform={activeItem.platform} lang={lang} />
                       <span className="chip">{t.inbox.types[activeItem.type]}</span>
+                      {activeItem.sourceType === 'meta_comment' || activeItem.sourceType === 'meta_dm' ? (
+                        <span
+                          className="chip"
+                          style={{ background: 'var(--emerald-soft)', color: 'var(--emerald)', borderColor: 'transparent', fontSize: 11 }}
+                        >
+                          {isAr ? 'رد مباشر عبر Meta API' : 'Live Meta API Reply'}
+                        </span>
+                      ) : null}
                       <span className={`status-pill status-${activeItem.sentiment}`}>
                         {t.inbox.sentiments[activeItem.sentiment]}
                       </span>
                     </div>
                   </div>
-                  {mayReply ? <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      id="inbox-ai-suggest-btn"
-                      className="btn btn-secondary btn-sm"
-                      disabled={aiLoading}
-                      onClick={handleAiSuggest}
-                    >
-                      <Sparkles size={14} style={{ color: 'var(--accent)' }} />
-                      {aiLoading ? '...' : t.actions.suggestReply}
-                    </button>
-                    <button
-                      className="btn btn-subtle btn-sm"
-                      onClick={() => onArchive(activeItem)}
-                    >
-                      <Archive size={14} /> {t.actions.archive}
-                    </button>
-                  </div> : null}
+                  {mayReply ? (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        id="inbox-ai-suggest-btn"
+                        className="btn btn-secondary btn-sm"
+                        disabled={aiLoading}
+                        onClick={handleAiSuggest}
+                      >
+                        <Sparkles size={14} style={{ color: 'var(--accent)' }} />
+                        {aiLoading ? '...' : t.actions.suggestReply}
+                      </button>
+                      <button className="btn btn-subtle btn-sm" onClick={() => onArchive(activeItem)}>
+                        <Archive size={14} /> {t.actions.archive}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
+
+                {mayReply && onUpdateMeta ? (
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
+                      <Tag size={13} />
+                      <select
+                        className="select"
+                        style={{ width: 'auto', padding: '5px 28px 5px 10px', fontSize: 12 }}
+                        value={activeItem.category || 'general'}
+                        onChange={(e) => onUpdateMeta(activeItem, { category: e.target.value as InboxCategory })}
+                      >
+                        {(Object.keys(CATEGORY_LABELS) as InboxCategory[]).map((cat) => (
+                          <option key={cat} value={cat}>
+                            {isAr ? CATEGORY_LABELS[cat].ar : CATEGORY_LABELS[cat].en}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
+                      <UserCheck size={13} />
+                      <select
+                        className="select"
+                        style={{ width: 'auto', padding: '5px 28px 5px 10px', fontSize: 12 }}
+                        value={activeItem.assignedTo || ''}
+                        onChange={(e) => onUpdateMeta(activeItem, { assignedTo: e.target.value })}
+                      >
+                        <option value="">{isAr ? 'غير مُعيّن لأحد' : 'Unassigned'}</option>
+                        <option value={isAr ? 'أنا (المالك)' : 'Owner'}>{isAr ? 'أنا (المالك)' : 'Owner'}</option>
+                        {teamMembers.map((m) => (
+                          <option key={m.id} value={m.name}>
+                            {m.name} ({t.team.roles[m.role]})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                ) : null}
 
                 <div
                   style={{

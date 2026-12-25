@@ -77,21 +77,57 @@ export async function findMetaCredentials(account) {
   throw new PublishError('reconnect_needed');
 }
 
-function requirePublicMedia(post) {
-  if (!parseWebhookUrl(post.media_url)) throw new PublishError('media_not_public');
+function requirePublicUrl(url) {
+  if (!parseWebhookUrl(url)) throw new PublishError('media_not_public');
+}
+
+function getPostMediaUrls(post) {
+  const arr = safeJsonParse(post.media_urls_json, []);
+  const clean = Array.isArray(arr) ? arr.map((u) => String(u || '').trim()).filter(Boolean) : [];
+  if (clean.length) return clean;
+  return post.media_url ? [String(post.media_url).trim()] : [];
+}
+
+async function pollInstagramContainer(containerId, token) {
+  for (let i = 0; ; i++) {
+    const { status_code: status } = await callGraph(containerId, { access_token: token, fields: 'status_code' }, { method: 'GET' });
+    if (status === 'FINISHED') break;
+    if (status === 'ERROR' || status === 'EXPIRED') throw new PublishError('media_rejected');
+    if (i >= MEDIA_POLL_LIMIT) throw new PublishError('media_timeout');
+    await sleep(MEDIA_POLL_MS);
+  }
 }
 
 async function publishToFacebook(account, post, caption) {
   const { id, token } = await findMetaCredentials(account);
   const final = { lostReply: 'no_confirmation' };
+  const mediaUrls = getPostMediaUrls(post);
+  const format = post.post_format || 'post';
   let postId;
-  if (!post.media_url) {
+
+  if (!mediaUrls.length) {
     postId = (await callGraph(`${id}/feed`, { access_token: token, message: caption }, final)).id;
+  } else if ((format === 'carousel' || post.media_type === 'carousel') && mediaUrls.length > 1) {
+    // Facebook multi-photo carousel: upload unpublished photos then attach to a single feed post
+    const attachedMedia = [];
+    for (const url of mediaUrls.slice(0, 10)) {
+      requirePublicUrl(url);
+      const uploaded = await callGraph(`${id}/photos`, { access_token: token, url, published: 'false' });
+      if (!uploaded?.id) throw new PublishError('platform_error', 'Facebook rejected a carousel image');
+      attachedMedia.push({ media_fbid: String(uploaded.id) });
+    }
+    const params = { access_token: token, message: caption };
+    attachedMedia.forEach((item, idx) => {
+      params[`attached_media[${idx}]`] = JSON.stringify(item);
+    });
+    postId = (await callGraph(`${id}/feed`, params, final)).id;
   } else {
-    requirePublicMedia(post);
-    const json = post.media_type === 'video'
-      ? await callGraph(`${id}/videos`, { access_token: token, file_url: post.media_url, description: caption }, final)
-      : await callGraph(`${id}/photos`, { access_token: token, url: post.media_url, caption }, final);
+    const primaryUrl = mediaUrls[0];
+    requirePublicUrl(primaryUrl);
+    const json =
+      post.media_type === 'video' || format === 'reel'
+        ? await callGraph(`${id}/videos`, { access_token: token, file_url: primaryUrl, description: caption }, final)
+        : await callGraph(`${id}/photos`, { access_token: token, url: primaryUrl, caption }, final);
     postId = json.post_id || json.id;
   }
   if (!postId) throw new PublishError('no_confirmation');
@@ -99,27 +135,61 @@ async function publishToFacebook(account, post, caption) {
 }
 
 async function publishToInstagram(account, post, caption) {
-  if (!post.media_url) throw new PublishError('media_required');
-  requirePublicMedia(post);
+  const mediaUrls = getPostMediaUrls(post);
+  if (!mediaUrls.length) throw new PublishError('media_required');
   const { id, token } = await findMetaCredentials(account);
-  const media = post.media_type === 'video' ? { media_type: 'REELS', video_url: post.media_url } : { image_url: post.media_url };
-  const container = await callGraph(`${id}/media`, { access_token: token, caption, ...media });
-  if (!container.id) throw new PublishError('platform_error', 'Instagram did not accept the media');
+  const format = post.post_format || 'post';
+  let containerId;
 
-  // Instagram downloads and processes the file before it can be published
-  for (let i = 0; ; i++) {
-    const { status_code: status } = await callGraph(container.id, { access_token: token, fields: 'status_code' }, { method: 'GET' });
-    if (status === 'FINISHED') break;
-    if (status === 'ERROR' || status === 'EXPIRED') throw new PublishError('media_rejected');
-    if (i >= MEDIA_POLL_LIMIT) throw new PublishError('media_timeout');
-    await sleep(MEDIA_POLL_MS);
+  if ((format === 'carousel' || post.media_type === 'carousel') && mediaUrls.length > 1) {
+    // Instagram Carousel: create child containers, then a CAROUSEL parent container
+    const childIds = [];
+    for (const url of mediaUrls.slice(0, 10)) {
+      requirePublicUrl(url);
+      const isVideo = /\.(mp4|mov|webm)(\?|$)/i.test(url);
+      const childParams = isVideo
+        ? { access_token: token, media_type: 'VIDEO', video_url: url, is_carousel_item: 'true' }
+        : { access_token: token, image_url: url, is_carousel_item: 'true' };
+      const child = await callGraph(`${id}/media`, childParams);
+      if (!child?.id) throw new PublishError('platform_error', 'Instagram rejected a carousel item');
+      await pollInstagramContainer(child.id, token);
+      childIds.push(String(child.id));
+    }
+    const parent = await callGraph(`${id}/media`, {
+      access_token: token,
+      media_type: 'CAROUSEL',
+      children: childIds.join(','),
+      caption,
+    });
+    if (!parent?.id) throw new PublishError('platform_error', 'Instagram did not accept the carousel');
+    await pollInstagramContainer(parent.id, token);
+    containerId = parent.id;
+  } else {
+    const primaryUrl = mediaUrls[0];
+    requirePublicUrl(primaryUrl);
+    const isVideo = post.media_type === 'video' || format === 'reel';
+    let mediaParams;
+    if (format === 'story') {
+      mediaParams = isVideo
+        ? { media_type: 'STORIES', video_url: primaryUrl }
+        : { media_type: 'STORIES', image_url: primaryUrl };
+    } else if (isVideo) {
+      mediaParams = { media_type: 'REELS', video_url: primaryUrl, caption };
+    } else {
+      mediaParams = { image_url: primaryUrl, caption };
+    }
+    const container = await callGraph(`${id}/media`, { access_token: token, ...mediaParams });
+    if (!container.id) throw new PublishError('platform_error', 'Instagram did not accept the media');
+    await pollInstagramContainer(container.id, token);
+    containerId = container.id;
   }
-  const published = await callGraph(`${id}/media_publish`, { access_token: token, creation_id: container.id }, { lostReply: 'no_confirmation' });
+
+  const published = await callGraph(`${id}/media_publish`, { access_token: token, creation_id: containerId }, { lostReply: 'no_confirmation' });
   if (!published.id) throw new PublishError('no_confirmation');
   return { externalPostId: String(published.id), token };
 }
 
-async function trySilentMetaRefresh(ownerId) {
+export async function trySilentMetaRefresh(ownerId) {
   const [rows] = await pool.query(
     "SELECT * FROM oauth_tokens WHERE owner_id = ? AND platform IN ('facebook', 'instagram') ORDER BY updated_at DESC",
     [ownerId]
@@ -145,7 +215,7 @@ async function trySilentMetaRefresh(ownerId) {
   return refreshed;
 }
 
-async function deliverToChannel(account, post, { caption, hashtags, automatic }) {
+async function deliverToChannel(account, post, { caption, firstComment, hashtags, automatic }) {
   if (account.status === 'paused') throw new PublishError('channel_paused');
   if (account.status === 'reconnect_needed') throw new PublishError('reconnect_needed');
   if (automatic && !account.auto_publish) throw new PublishError('auto_publish_off');
@@ -167,10 +237,11 @@ async function deliverToChannel(account, post, { caption, hashtags, automatic })
     }
     const { externalPostId, token } = published;
     const result = { mode: 'meta-graph-live', externalPostId };
-    if (post.first_comment) {
+    const commentToPost = firstComment ?? post.first_comment;
+    if (commentToPost && post.post_format !== 'story') {
       // The post is already live, so a failed comment is a warning and never a reason to publish again
       try {
-        await callGraph(`${externalPostId}/comments`, { access_token: token, message: post.first_comment });
+        await callGraph(`${externalPostId}/comments`, { access_token: token, message: commentToPost });
       } catch (err) {
         result.warning = 'first_comment_failed';
         result.detail = err.detail || '';
@@ -265,7 +336,7 @@ export async function publishClaimedPost(post, { automatic }) {
   try {
     const done = results.filter((r) => r.ok);
     const hashtags = safeJsonParse(post.hashtags_json, []);
-    const caption = [post.content || '', hashtags.join(' ')].filter(Boolean).join('\n\n');
+    const overrides = safeJsonParse(post.platform_overrides_json, {}) || {};
     results = [...done];
     for (const { platform, account, key, code } of await resolveTargets(post)) {
       const channel = account?.id || key || platform;
@@ -276,7 +347,11 @@ export async function publishClaimedPost(post, { automatic }) {
       // Saved before sending: if the server stops now, the user is told to check this channel first
       await saveResults(post.id, results);
       try {
-        Object.assign(entry, await deliverToChannel(account, post, { caption, hashtags, automatic }), { ok: true, code: undefined });
+        const override = overrides?.[platform];
+        const effectiveContent = (override?.content && String(override.content).trim()) || post.content || '';
+        const caption = [effectiveContent, hashtags.join(' ')].filter(Boolean).join('\n\n');
+        const firstComment = override?.firstComment !== undefined ? String(override.firstComment).trim() : post.first_comment;
+        Object.assign(entry, await deliverToChannel(account, post, { caption, firstComment, hashtags, automatic }), { ok: true, code: undefined });
       } catch (err) {
         if (!(err instanceof PublishError)) console.error('Publish error:', post.id, channel, err);
         Object.assign(entry, { code: err.code && err instanceof PublishError ? err.code : 'internal_error', detail: err instanceof PublishError ? err.detail : '' });
@@ -313,8 +388,8 @@ export async function publishClaimedPost(post, { automatic }) {
   return { ok: status === 'published', status, postId: post.id, results };
 }
 
-// Posts of a business that no longer exists must stay quiet (older versions left them behind)
-const HAS_BUSINESS = "(COALESCE(business_id, '') = '' OR EXISTS (SELECT 1 FROM businesses b WHERE b.id = posts.business_id))";
+// Posts of a deleted or crisis-paused business must stay quiet
+const HAS_BUSINESS = "(COALESCE(business_id, '') = '' OR EXISTS (SELECT 1 FROM businesses b WHERE b.id = posts.business_id AND COALESCE(b.publishing_paused, 0) = 0))";
 
 export async function runDueScheduledPosts(ownerUid = null) {
   // During maintenance due posts wait, and go out when it ends

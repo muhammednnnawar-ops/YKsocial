@@ -28,6 +28,7 @@ import { AuthModal, type AuthMode } from './components/AuthModal';
 import { BusinessesView } from './components/BusinessesView';
 import { CalendarView } from './components/CalendarView';
 import { ChannelsView, type PlatformIntegrationStatus } from './components/ChannelsView';
+import { ClientReviewPage } from './components/ClientReviewPage';
 import { ComposerView } from './components/ComposerView';
 import { InboxView } from './components/InboxView';
 import { LandingPage } from './components/LandingPage';
@@ -78,7 +79,9 @@ import {
 import type {
   ActivityLog,
   AppSettings,
+  ApprovalLink,
   Business,
+  InboxCategory,
   InboxItem,
   Language,
   MediaAsset,
@@ -86,6 +89,8 @@ import type {
   NavSection,
   Permission,
   PlatformId,
+  PlatformOverride,
+  PostFormat,
   SocialAccount,
   SocialPost,
   TeamMember,
@@ -116,6 +121,9 @@ interface WorkspacePayload {
 }
 
 export const App: React.FC = () => {
+  const [reviewToken] = useState<string>(() =>
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('review') || '' : ''
+  );
   const [lang, setLang] = useState<Language>(() => loadPreference('lang', ['ar', 'en']));
   const [theme, setTheme] = useState<ThemeMode>(() => loadPreference('theme', ['dark', 'light']));
   const [section, setSection] = useState<NavSection>('overview');
@@ -850,10 +858,13 @@ export const App: React.FC = () => {
       campaign: post.campaign || '',
       firstComment: post.firstComment || '',
       mediaUrl: post.mediaUrl || '',
+      mediaUrls: post.mediaUrls || (post.mediaUrl ? [post.mediaUrl] : []),
       mediaType: post.mediaType || 'none',
+      postFormat: post.postFormat || 'post',
       scheduleInput: '',
       selectedPlatforms: post.platforms?.length ? post.platforms : ['facebook', 'instagram'],
       chosenChannels: post.channelIds || {},
+      platformOverrides: post.platformOverrides || {},
     });
     setComposerKey((k) => k + 1);
     navigate('composer');
@@ -873,11 +884,14 @@ export const App: React.FC = () => {
       status: SocialPost['status'];
       scheduledAt?: string;
       mediaUrl?: string;
+      mediaUrls?: string[];
       mediaType: SocialPost['mediaType'];
+      postFormat?: PostFormat;
       hashtags: string[];
       campaign?: string;
       firstComment?: string;
       channelIds: SocialPost['channelIds'];
+      platformOverrides?: Partial<Record<PlatformId, PlatformOverride>>;
     },
     publishImmediately: boolean
   ): Promise<boolean> => {
@@ -1061,6 +1075,120 @@ export const App: React.FC = () => {
     if (!ensureSignedIn() || item.id.startsWith('preview-')) return;
     await attempt(() => apiRequest(`/api/inbox/${item.id}`, { method: 'PATCH', body: { status: 'archived' } }));
     await refreshWorkspace();
+  };
+
+  const handleSyncMetaInbox = async () => {
+    if (!ensureSignedIn()) return;
+    await attempt(async () => {
+      const res = await apiRequest<{
+        imported: number;
+        skipped: number;
+        channelsScanned: number;
+        failedChannels: number;
+        dmPermissionMissing: boolean;
+      }>('/api/inbox/sync', {
+        method: 'POST',
+        body: { businessId: isAllBusinessesMode ? '' : activeBusinessId },
+      });
+      await refreshWorkspace();
+      const ar = lang === 'ar';
+      if (res.channelsScanned === 0) {
+        pushToast(
+          ar
+            ? 'لا توجد صفحات فيسبوك أو إنستجرام مربوطة بـ OAuth لهذا النشاط.'
+            : 'No OAuth-connected Facebook or Instagram channels found for this business.'
+        );
+        return;
+      }
+      const parts = [
+        res.imported > 0
+          ? ar ? `تم سحب ${res.imported} تعليق/رسالة جديدة من Meta!` : `Imported ${res.imported} new comment(s)/DM(s) from Meta!`
+          : ar ? `تم فحص ${res.channelsScanned} قناة — لا توجد تعليقات جديدة حالياً.` : `Scanned ${res.channelsScanned} channel(s) — no new comments right now.`,
+      ];
+      if (res.dmPermissionMissing) {
+        parts.push(ar ? 'الرسائل الخاصة تحتاج صلاحية pages_messaging في تطبيق Meta' : 'DMs require pages_messaging permission on Meta');
+      }
+      pushToast(parts.join(' • '));
+    });
+  };
+
+  const handleUpdateInboxMeta = async (item: InboxItem, patch: { assignedTo?: string; category?: InboxCategory }) => {
+    if (!ensureSignedIn() || item.id.startsWith('preview-')) return;
+    await attempt(() => apiRequest(`/api/inbox/${item.id}`, { method: 'PATCH', body: patch }));
+    await refreshWorkspace();
+  };
+
+  const handleToggleBusinessPause = async (biz: Business) => {
+    if (!ensureSignedIn() || biz.id.startsWith('preview-')) return;
+    const nextPaused = !biz.publishingPaused;
+    const ok = await attempt(() =>
+      apiRequest(`/api/businesses/${biz.id}`, { method: 'PATCH', body: { publishingPaused: nextPaused } })
+    );
+    if (!ok) return;
+    await refreshWorkspace();
+    pushToast(
+      nextPaused
+        ? lang === 'ar'
+          ? `تم إيقاف النشر المجدول مؤقتاً لـ "${biz.name}" (وضع الطوارئ)`
+          : `Crisis Pause enabled for "${biz.name}"`
+        : lang === 'ar'
+          ? `تم استئناف الجدولة التلقائية لـ "${biz.name}"`
+          : `Scheduled publishing resumed for "${biz.name}"`
+    );
+  };
+
+  const handleListApprovalLinks = async (): Promise<ApprovalLink[]> => {
+    if (!user) return [];
+    try {
+      const res = await apiRequest<{ links: ApprovalLink[] }>('/api/approvals/links');
+      return res.links || [];
+    } catch {
+      return [];
+    }
+  };
+
+  const handleCreateApprovalLink = async (payload: {
+    businessId?: string;
+    title: string;
+    expiresInDays: number;
+  }): Promise<ApprovalLink | null> => {
+    if (!ensureSignedIn()) return null;
+    try {
+      const res = await apiRequest<ApprovalLink>('/api/approvals/links', { method: 'POST', body: payload });
+      pushToast(lang === 'ar' ? 'تم إنشاء رابط موافقة العميل بنجاح!' : 'Client approval link created!');
+      return res;
+    } catch (err) {
+      pushToast(publishErrorText(err, lang, 'Could not create approval link'));
+      return null;
+    }
+  };
+
+  const handleRevokeApprovalLink = async (id: string) => {
+    if (!ensureSignedIn()) return;
+    await attempt(() => apiRequest(`/api/approvals/links/${id}`, { method: 'DELETE' }));
+    pushToast(lang === 'ar' ? 'تم إلغاء رابط المراجعة' : 'Review link revoked');
+  };
+
+  const handleBuildReportSummary = async (payload: {
+    rangeLabel: string;
+    metrics: { impressions: number; engagements: number; engagementRate: number; publishedCount: number; followers: number };
+    topPosts: { title: string; engagements: number }[];
+  }) => {
+    if (!user) return null;
+    try {
+      const res = await apiRequest<{ summary: string; recommendations: string[] }>('/api/ai/report-summary', {
+        method: 'POST',
+        body: {
+          ...payload,
+          businessName: activeBusiness?.name || 'Novel Social',
+          brandVoice: activeBusiness?.brandVoice || '',
+          language: lang,
+        },
+      });
+      return { summary: res.summary || '', recommendations: res.recommendations || [] };
+    } catch {
+      return null;
+    }
   };
 
   const handleSuggestReplies = async (item: InboxItem): Promise<{ suggestions: string[]; templateReason?: AiReason }> => {
@@ -1714,6 +1842,19 @@ export const App: React.FC = () => {
     );
   };
 
+  // Public External Client Review Portal (no login required)
+  if (reviewToken) {
+    return (
+      <ClientReviewPage
+        token={reviewToken}
+        lang={lang}
+        theme={theme}
+        onToggleLang={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
+        onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+      />
+    );
+  }
+
   if (maintenance) {
     return (
       <main style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 20 }}>
@@ -1994,6 +2135,7 @@ export const App: React.FC = () => {
               activeBusiness={isAllBusinessesMode ? null : activeBusiness}
               accounts={accounts}
               mediaAssets={mediaAssets}
+              existingPosts={posts}
               initialMediaUrl={composerMediaUrl}
               initialScheduledDate={composerDate}
               editingPost={editingPost}
@@ -2012,6 +2154,7 @@ export const App: React.FC = () => {
             <CalendarView
               t={t}
               lang={lang}
+              activeBusiness={isAllBusinessesMode ? null : activeBusiness}
               posts={posts}
               onScheduleOnDate={(dateStr) => {
                 setEditingPost(null);
@@ -2025,6 +2168,10 @@ export const App: React.FC = () => {
               onDuplicatePost={handleDuplicatePost}
               onPublishPost={handlePublishExistingPost}
               onDeletePost={handleDeletePost}
+              onToggleBusinessPause={may('owner') ? handleToggleBusinessPause : undefined}
+              onListApprovalLinks={user ? handleListApprovalLinks : undefined}
+              onCreateApprovalLink={user ? handleCreateApprovalLink : undefined}
+              onRevokeApprovalLink={user ? handleRevokeApprovalLink : undefined}
               mayEdit={may('content')}
               mayPublish={may('publish')}
               publishingId={publishingId}
@@ -2036,16 +2183,27 @@ export const App: React.FC = () => {
               t={t}
               lang={lang}
               items={inbox}
+              teamMembers={teamMembers}
               mayReply={may('content')}
               onReply={handleReplyInbox}
               onArchive={handleArchiveInbox}
+              onSyncInbox={user ? handleSyncMetaInbox : undefined}
+              onUpdateMeta={user ? handleUpdateInboxMeta : undefined}
               onSuggestReplies={handleSuggestReplies}
               onCreateMessage={handleCreateInboxItem}
             />
           )}
 
           {section === 'analytics' && (
-            <AnalyticsView t={t} lang={lang} accounts={accounts} posts={posts} onSync={user ? handleSyncMetrics : undefined} />
+            <AnalyticsView
+              t={t}
+              lang={lang}
+              activeBusiness={isAllBusinessesMode ? null : activeBusiness}
+              accounts={accounts}
+              posts={posts}
+              onSync={user ? handleSyncMetrics : undefined}
+              onBuildReportSummary={user ? handleBuildReportSummary : undefined}
+            />
           )}
 
           {section === 'media' && (

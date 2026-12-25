@@ -1,4 +1,4 @@
-import type { PlatformId, SocialPost } from '../types/social';
+import type { PlatformId, PlatformOverride, PostFormat, SocialPost } from '../types/social';
 
 const DRAFT_KEY = 'novel_social_composer_draft';
 
@@ -10,10 +10,13 @@ export interface ComposerDraft {
   campaign: string;
   firstComment: string;
   mediaUrl: string;
+  mediaUrls?: string[];
   mediaType: SocialPost['mediaType'];
+  postFormat?: PostFormat;
   scheduleInput: string;
   selectedPlatforms: PlatformId[];
   chosenChannels: NonNullable<SocialPost['channelIds']>;
+  platformOverrides?: Partial<Record<PlatformId, PlatformOverride>>;
 }
 
 export function loadComposerDraft(): Partial<ComposerDraft> {

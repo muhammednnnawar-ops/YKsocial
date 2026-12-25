@@ -1,8 +1,8 @@
 {
-  "version": "2.7.0",
-  "versionCode": 8,
+  "version": "2.8.0",
+  "versionCode": 9,
   "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
-  "releaseNotesAr": "الوضع الداكن افتراضي، منظم ذكي للأنشطة والصفحات (فصل تلقائي لفيسبوك وإنستجرام بنقرة)، تجديد تلقائي للتوكنات بدون إعادة ربط، وحارس البراند ونسخ المنشورات.",
-  "releaseNotesEn": "Dark mode by default, Smart Business & Channel Organizer (1-click Facebook + Instagram auto-split), automatic token renewal, Brand Guard & Voice, and post duplication.",
+  "releaseNotesAr": "صندوق وارد مباشر لفيسبوك وإنستجرام مع التصنيف والتوزيع، تقارير PDF للعملاء بشعار البراند، رابط موافقة خارجي للعميل، ألبومات Carousel وستوري، تخصيص النص لكل منصة، تتبع UTM، معاينة شبكة إنستجرام، وإيقاف الطوارئ للجدولة.",
+  "releaseNotesEn": "Live Meta Inbox sync & direct replies, Branded PDF client reports, external Client Approval Links, Carousel & Stories, per-platform captions, UTM builder, Instagram Grid preview, and Crisis Pause.",
   "forceUpdate": false
 }

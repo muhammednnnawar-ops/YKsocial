@@ -4,15 +4,20 @@ import {
   Calendar,
   Check,
   Clock,
+  Grid,
   Hash,
   Heart,
   Image as ImageIcon,
+  Images,
+  Link2,
   MessageCircle,
+  Plus,
   Send,
   Share2,
   ShieldCheck,
   Sparkles,
   Wand2,
+  X,
 } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
 import {
@@ -22,6 +27,8 @@ import {
   type Language,
   type MediaAsset,
   type PlatformId,
+  type PlatformOverride,
+  type PostFormat,
   type SocialAccount,
   type SocialPost,
 } from '../types/social';
@@ -35,6 +42,7 @@ interface ComposerViewProps {
   activeBusiness?: Business | null;
   accounts: SocialAccount[];
   mediaAssets: MediaAsset[];
+  existingPosts?: SocialPost[];
   initialMediaUrl?: string;
   initialScheduledDate?: string;
   editingPost?: SocialPost | null;
@@ -49,11 +57,14 @@ interface ComposerViewProps {
       status: SocialPost['status'];
       scheduledAt?: string;
       mediaUrl?: string;
+      mediaUrls?: string[];
       mediaType: SocialPost['mediaType'];
+      postFormat?: PostFormat;
       hashtags: string[];
       campaign?: string;
       firstComment?: string;
       channelIds: SocialPost['channelIds'];
+      platformOverrides?: Partial<Record<PlatformId, PlatformOverride>>;
     },
     publishImmediately: boolean
   ) => Promise<boolean>;
@@ -87,6 +98,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   activeBusiness,
   accounts,
   mediaAssets,
+  existingPosts = [],
   initialMediaUrl,
   initialScheduledDate,
   editingPost,
@@ -95,6 +107,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   onSavePost,
   onGenerateAI,
 }) => {
+  const isAr = lang === 'ar';
   const [draft] = useState(loadComposerDraft);
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>(() => {
     if (draft.selectedPlatforms?.length) return draft.selectedPlatforms;
@@ -103,16 +116,31 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   });
   const [chosenChannels, setChosenChannels] = useState<NonNullable<SocialPost['channelIds']>>(draft.chosenChannels || {});
   const [previewPlatform, setPreviewPlatform] = useState<PlatformId>(selectedPlatforms[0]);
+  const [previewTab, setPreviewTab] = useState<'post' | 'ig_grid'>('post');
   const [title, setTitle] = useState(draft.title || '');
   const [content, setContent] = useState(draft.content || '');
+  const [captionTab, setCaptionTab] = useState<'default' | PlatformId>('default');
+  const [platformOverrides, setPlatformOverrides] = useState<Partial<Record<PlatformId, PlatformOverride>>>(
+    draft.platformOverrides || {}
+  );
   const [hashtagsText, setHashtagsText] = useState(draft.hashtagsText ?? DEFAULT_HASHTAGS);
   const [campaign, setCampaign] = useState(draft.campaign || '');
   const [firstComment, setFirstComment] = useState(draft.firstComment || '');
   const [mediaUrl, setMediaUrl] = useState(draft.mediaUrl || '');
+  const [mediaUrls, setMediaUrls] = useState<string[]>(draft.mediaUrls || (draft.mediaUrl ? [draft.mediaUrl] : []));
+  const [carouselInput, setCarouselInput] = useState('');
   const [mediaType, setMediaType] = useState<SocialPost['mediaType']>(draft.mediaType || 'none');
+  const [postFormat, setPostFormat] = useState<PostFormat>(draft.postFormat || 'post');
   const [scheduleInput, setScheduleInput] = useState(draft.scheduleInput || toLocalDateTimeInput());
   const [saving, setSaving] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  // Automatic UTM Link Builder state
+  const [utmOpen, setUtmOpen] = useState(false);
+  const [utmBaseUrl, setUtmBaseUrl] = useState(activeBusiness?.website || '');
+  const [utmSource, setUtmSource] = useState('social');
+  const [utmMedium, setUtmMedium] = useState('organic');
+  const [utmCampaign, setUtmCampaign] = useState('');
 
   // AI Studio State
   const [aiTopic, setAiTopic] = useState('');
@@ -128,11 +156,15 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       const previous = loadComposerDraft();
       setTitle(previous.title || '');
       setContent(previous.content || '');
+      setPlatformOverrides(previous.platformOverrides || {});
+      setCaptionTab('default');
       setHashtagsText(previous.hashtagsText ?? DEFAULT_HASHTAGS);
       setCampaign(previous.campaign || '');
       setFirstComment(previous.firstComment || '');
       setMediaUrl(previous.mediaUrl || '');
+      setMediaUrls(previous.mediaUrls || (previous.mediaUrl ? [previous.mediaUrl] : []));
       setMediaType(previous.mediaType || 'none');
+      setPostFormat(previous.postFormat || 'post');
       setScheduleInput(previous.scheduleInput || toLocalDateTimeInput());
       setChosenChannels(previous.chosenChannels || {});
       if (previous.selectedPlatforms?.length) {
@@ -144,6 +176,8 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     if (editingPost) {
       setTitle(editingPost.title);
       setContent(editingPost.content);
+      setPlatformOverrides(editingPost.platformOverrides || {});
+      setCaptionTab('default');
       setSelectedPlatforms(editingPost.platforms.length ? editingPost.platforms : ['instagram']);
       setPreviewPlatform(editingPost.platforms[0] || 'instagram');
       setChosenChannels(editingPost.channelIds || {});
@@ -151,7 +185,9 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       setCampaign(editingPost.campaign || '');
       setFirstComment(editingPost.firstComment || '');
       setMediaUrl(editingPost.mediaUrl || '');
+      setMediaUrls(editingPost.mediaUrls?.length ? editingPost.mediaUrls : editingPost.mediaUrl ? [editingPost.mediaUrl] : []);
       setMediaType(editingPost.mediaType || 'none');
+      setPostFormat(editingPost.postFormat || (editingPost.mediaType === 'carousel' ? 'carousel' : 'post'));
       if (editingPost.scheduledAt) {
         setScheduleInput(toLocalDateTimeInput(editingPost.scheduledAt));
       }
@@ -161,6 +197,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   useEffect(() => {
     if (initialMediaUrl) {
       setMediaUrl(initialMediaUrl);
+      setMediaUrls((prev) => (prev.includes(initialMediaUrl) ? prev : [initialMediaUrl, ...prev].slice(0, 10)));
       setMediaType('image');
     }
   }, [initialMediaUrl]);
@@ -174,8 +211,37 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   // Saved posts are safe on the server; only new writing needs keeping
   useEffect(() => {
     if (editingPost) return;
-    storeComposerDraft({ title, content, hashtagsText, campaign, firstComment, mediaUrl, mediaType, scheduleInput, selectedPlatforms, chosenChannels });
-  }, [editingPost, title, content, hashtagsText, campaign, firstComment, mediaUrl, mediaType, scheduleInput, selectedPlatforms, chosenChannels]);
+    storeComposerDraft({
+      title,
+      content,
+      hashtagsText,
+      campaign,
+      firstComment,
+      mediaUrl,
+      mediaUrls,
+      mediaType,
+      postFormat,
+      scheduleInput,
+      selectedPlatforms,
+      chosenChannels,
+      platformOverrides,
+    });
+  }, [
+    editingPost,
+    title,
+    content,
+    hashtagsText,
+    campaign,
+    firstComment,
+    mediaUrl,
+    mediaUrls,
+    mediaType,
+    postFormat,
+    scheduleInput,
+    selectedPlatforms,
+    chosenChannels,
+    platformOverrides,
+  ]);
 
   const togglePlatform = (pid: PlatformId) => {
     setSelectedPlatforms((prev) => {
@@ -183,15 +249,21 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       if (next.length && !next.includes(previewPlatform)) {
         setPreviewPlatform(next[0]);
       }
+      if (captionTab === pid && !next.includes(pid)) {
+        setCaptionTab('default');
+      }
       return next;
     });
   };
 
   const hashtags = parseHashtags(hashtagsText);
-  const fullCaptionPreview = buildCaption(content, hashtags);
+  const effectiveContentFor = (pid: PlatformId) =>
+    platformOverrides[pid]?.content?.trim() ? platformOverrides[pid]!.content! : content;
+  const captionFor = (pid: PlatformId) => buildCaption(effectiveContentFor(pid), hashtags);
+  const fullCaptionPreview = captionFor(previewPlatform);
 
   const violations = selectedPlatforms.filter(
-    (pid) => fullCaptionPreview.length > PLATFORMS[pid].charLimit
+    (pid) => captionFor(pid).length > PLATFORMS[pid].charLimit
   );
 
   // Channels the user ticked and that still exist
@@ -235,6 +307,61 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
     }
   };
 
+  const addCarouselUrl = (url: string) => {
+    const clean = url.trim();
+    if (!clean) return;
+    setMediaUrls((prev) => {
+      if (prev.includes(clean) || prev.length >= 10) return prev;
+      const next = [...prev, clean];
+      if (!mediaUrl) setMediaUrl(clean);
+      return next;
+    });
+    setMediaType('carousel');
+    setPostFormat('carousel');
+    setCarouselInput('');
+  };
+
+  const removeCarouselUrl = (url: string) => {
+    setMediaUrls((prev) => {
+      const next = prev.filter((u) => u !== url);
+      setMediaUrl(next[0] || '');
+      if (next.length === 0) setMediaType('none');
+      return next;
+    });
+  };
+
+  const handleInsertUtmLink = () => {
+    const raw = utmBaseUrl.trim();
+    if (!raw) return;
+    try {
+      const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      const u = new URL(normalized);
+      const src = captionTab !== 'default' ? captionTab : utmSource.trim() || 'social';
+      u.searchParams.set('utm_source', src);
+      u.searchParams.set('utm_medium', utmMedium.trim() || 'organic');
+      const cmp = (utmCampaign.trim() || campaign.trim() || title.trim() || 'campaign')
+        .toLowerCase()
+        .replace(/\s+/g, '_')
+        .slice(0, 60);
+      u.searchParams.set('utm_campaign', cmp);
+      const tracked = u.toString();
+      if (captionTab === 'default') {
+        setContent((prev) => [prev.trim(), tracked].filter(Boolean).join('\n'));
+      } else {
+        setPlatformOverrides((prev) => ({
+          ...prev,
+          [captionTab]: {
+            ...prev[captionTab],
+            content: [prev[captionTab]?.content?.trim() || content.trim(), tracked].filter(Boolean).join('\n'),
+          },
+        }));
+      }
+      setUtmOpen(false);
+    } catch {
+      // Invalid URL
+    }
+  };
+
   const handleSubmit = async (
     targetStatus: SocialPost['status'],
     publishImmediately = false
@@ -260,6 +387,24 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       return;
     }
 
+    const finalMediaUrls =
+      postFormat === 'carousel' || mediaType === 'carousel'
+        ? mediaUrls.filter(Boolean)
+        : mediaUrl.trim()
+          ? [mediaUrl.trim()]
+          : [];
+    const primaryUrl = finalMediaUrls[0] || mediaUrl.trim();
+    const resolvedMediaType: SocialPost['mediaType'] =
+      finalMediaUrls.length > 1
+        ? 'carousel'
+        : primaryUrl
+          ? postFormat === 'reel'
+            ? 'video'
+            : mediaType === 'none' || mediaType === 'carousel'
+              ? 'image'
+              : mediaType
+          : 'none';
+
     setSaving(true);
     try {
       const saved = await onSavePost(
@@ -273,12 +418,15 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
             (targetStatus === 'scheduled' || targetStatus === 'pending_approval') && scheduleInput
               ? new Date(scheduleInput).toISOString()
               : undefined,
-          mediaUrl: mediaUrl.trim(),
-          mediaType: mediaUrl.trim() ? (mediaType === 'none' ? 'image' : mediaType) : 'none',
+          mediaUrl: primaryUrl,
+          mediaUrls: finalMediaUrls,
+          mediaType: resolvedMediaType,
+          postFormat,
           hashtags,
           campaign: campaign.trim().slice(0, 100),
           firstComment: firstComment.trim().slice(0, 1000),
           channelIds: Object.fromEntries(selectedPlatforms.map((pid) => [pid, chosenFor(pid)])),
+          platformOverrides,
         },
         publishImmediately
       );
@@ -287,10 +435,14 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         clearComposerDraft();
         setTitle('');
         setContent('');
+        setPlatformOverrides({});
+        setCaptionTab('default');
         setFirstComment('');
         setCampaign('');
         setMediaUrl('');
+        setMediaUrls([]);
         setMediaType('none');
+        setPostFormat('post');
       }
       onClearEditing();
     } finally {
@@ -513,6 +665,36 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               })}
             </div>
 
+            {/* Post Format Selector */}
+            <div className="field">
+              <span className="field-label">{isAr ? 'نوع المنشور (Format)' : 'Post Format'}</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {(
+                  [
+                    { id: 'post', ar: 'منشور عادي', en: 'Post' },
+                    { id: 'carousel', ar: 'ألبوم صور (Carousel)', en: 'Carousel' },
+                    { id: 'reel', ar: 'ريلز / فيديو', en: 'Reel / Video' },
+                    { id: 'story', ar: 'ستوري (Story)', en: 'Story' },
+                  ] as const
+                ).map((fmt) => (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    className={`chip chip-btn ${postFormat === fmt.id ? 'selected' : ''}`}
+                    onClick={() => {
+                      setPostFormat(fmt.id);
+                      if (fmt.id === 'carousel') setMediaType('carousel');
+                      else if (fmt.id === 'reel') setMediaType('video');
+                      else if (mediaType === 'carousel') setMediaType(mediaUrl ? 'image' : 'none');
+                    }}
+                  >
+                    {fmt.id === 'carousel' ? <Images size={13} /> : null}
+                    <span>{isAr ? fmt.ar : fmt.en}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid-2">
               <label className="field">
                 <span className="field-label">{t.composer.postTitle}</span>
@@ -538,35 +720,183 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               </label>
             </div>
 
-            <label className="field">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            {/* Per-Platform Caption Tabs + UTM Link Builder */}
+            <div className="field">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                 <span className="field-label">{t.composer.caption}</span>
-                <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  {content.length} chars
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <button
+                    type="button"
+                    id="composer-utm-toggle-btn"
+                    className="text-link-btn"
+                    style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    onClick={() => setUtmOpen((v) => !v)}
+                  >
+                    <Link2 size={12} /> {isAr ? 'تتبع روابط UTM' : 'UTM Link Builder'}
+                  </button>
+                  <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    {(captionTab === 'default' ? content : platformOverrides[captionTab]?.content || '').length} chars
+                  </span>
+                </div>
               </div>
-              <textarea
-                id="composer-caption-textarea"
-                className="textarea"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder={t.composer.captionPlaceholder}
-                maxLength={5000}
-              />
-            </label>
+
+              {selectedPlatforms.length > 1 ? (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+                  <button
+                    type="button"
+                    className={`chip chip-btn ${captionTab === 'default' ? 'selected' : ''}`}
+                    onClick={() => setCaptionTab('default')}
+                  >
+                    {isAr ? 'النص الأساسي (الكل)' : 'Master Copy (All)'}
+                  </button>
+                  {selectedPlatforms.map((pid) => {
+                    const hasCustom = Boolean(platformOverrides[pid]?.content?.trim());
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        className={`chip chip-btn ${captionTab === pid ? 'selected' : ''}`}
+                        onClick={() => {
+                          setCaptionTab(pid);
+                          setPreviewPlatform(pid);
+                        }}
+                      >
+                        <PlatformIcon platform={pid} size={12} />
+                        <span>{PLATFORMS[pid].shortLabel}</span>
+                        {hasCustom ? <span style={{ color: 'var(--emerald)' }}>●</span> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {captionTab === 'default' ? (
+                <textarea
+                  id="composer-caption-textarea"
+                  className="textarea"
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder={t.composer.captionPlaceholder}
+                  maxLength={5000}
+                />
+              ) : (
+                <>
+                  <textarea
+                    id={`composer-caption-override-${captionTab}`}
+                    className="textarea"
+                    value={platformOverrides[captionTab]?.content || ''}
+                    onChange={(e) =>
+                      setPlatformOverrides((prev) => ({
+                        ...prev,
+                        [captionTab]: { ...prev[captionTab], content: e.target.value },
+                      }))
+                    }
+                    placeholder={
+                      isAr
+                        ? `اكتب نصاً مخصصاً لمنصة ${PLATFORMS[captionTab].nameAr} (اتركه فارغاً لاستخدام النص الأساسي)...`
+                        : `Custom caption for ${PLATFORMS[captionTab].nameEn} (leave blank to inherit master copy)...`
+                    }
+                    maxLength={5000}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <span>
+                      {isAr
+                        ? `هذا النص سيُنشر فقط على ${PLATFORMS[captionTab].nameAr}.`
+                        : `Only used when publishing to ${PLATFORMS[captionTab].nameEn}.`}
+                    </span>
+                    {platformOverrides[captionTab]?.content ? (
+                      <button
+                        type="button"
+                        className="text-link-btn"
+                        style={{ fontSize: 11.5 }}
+                        onClick={() =>
+                          setPlatformOverrides((prev) => {
+                            const next = { ...prev };
+                            delete next[captionTab];
+                            return next;
+                          })
+                        }
+                      >
+                        {isAr ? 'الرجوع للنص الأساسي' : 'Reset to master'}
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              )}
+
+              {utmOpen ? (
+                <div
+                  style={{
+                    marginTop: 6,
+                    padding: 12,
+                    borderRadius: 10,
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-hairline)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 700 }}>
+                    {isAr ? 'إضافة رابط بتتبع Google Analytics (UTM)' : 'Build Tracked UTM Link'}
+                  </div>
+                  <div className="grid-2">
+                    <input
+                      className="input"
+                      style={{ fontSize: 12.5, padding: '7px 10px' }}
+                      value={utmBaseUrl}
+                      onChange={(e) => setUtmBaseUrl(e.target.value)}
+                      placeholder="https://example.com/offer"
+                    />
+                    <input
+                      className="input"
+                      style={{ fontSize: 12.5, padding: '7px 10px' }}
+                      value={utmCampaign}
+                      onChange={(e) => setUtmCampaign(e.target.value)}
+                      placeholder={isAr ? 'اسم الحملة (utm_campaign)' : 'Campaign name (utm_campaign)'}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <input
+                      className="input"
+                      style={{ width: 130, fontSize: 12, padding: '6px 9px' }}
+                      value={utmSource}
+                      onChange={(e) => setUtmSource(e.target.value)}
+                      placeholder="utm_source"
+                    />
+                    <input
+                      className="input"
+                      style={{ width: 130, fontSize: 12, padding: '6px 9px' }}
+                      value={utmMedium}
+                      onChange={(e) => setUtmMedium(e.target.value)}
+                      placeholder="utm_medium"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!utmBaseUrl.trim()}
+                      onClick={handleInsertUtmLink}
+                    >
+                      <Link2 size={13} /> {isAr ? 'إدراج الرابط في النص' : 'Insert Tracked URL'}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
 
             {/* Per-platform Character Limit Validators */}
             {selectedPlatforms.length > 0 ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 {selectedPlatforms.map((pid) => {
                   const limit = PLATFORMS[pid].charLimit;
-                  const exceeded = fullCaptionPreview.length > limit;
+                  const len = captionFor(pid).length;
+                  const exceeded = len > limit;
                   return (
                     <span
                       key={pid}
                       className={`status-pill ${exceeded ? 'status-failed' : 'status-connected'}`}
                     >
-                      {PLATFORMS[pid].shortLabel}: {fullCaptionPreview.length}/{limit}
+                      {PLATFORMS[pid].shortLabel}: {len}/{limit}
                     </span>
                   );
                 })}
@@ -608,48 +938,145 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               </label>
             </div>
 
-            {/* Media Picker */}
+            {/* Media Picker (Single or Carousel Multi-Slide) */}
             <div className="field">
-              <span className="field-label">{t.composer.mediaSection}</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  id="composer-media-url"
-                  className="input"
-                  value={mediaUrl}
-                  onChange={(e) => {
-                    setMediaUrl(e.target.value);
-                    if (e.target.value && mediaType === 'none') setMediaType('image');
-                  }}
-                  placeholder={t.composer.mediaUrlPlaceholder}
-                  maxLength={500}
-                />
-                <select
-                  className="select"
-                  style={{ width: 130, flexShrink: 0 }}
-                  value={mediaType}
-                  onChange={(e) => setMediaType(e.target.value as SocialPost['mediaType'])}
-                >
-                  <option value="none">—</option>
-                  <option value="image">{t.media.image}</option>
-                  <option value="video">{t.media.video}</option>
-                  <option value="carousel">Carousel</option>
-                </select>
-              </div>
+              <span className="field-label">
+                {postFormat === 'carousel'
+                  ? isAr ? `صور الألبوم (${mediaUrls.length}/10)` : `Carousel Slides (${mediaUrls.length}/10)`
+                  : t.composer.mediaSection}
+              </span>
+
+              {postFormat === 'carousel' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      id="composer-carousel-url"
+                      className="input"
+                      value={carouselInput}
+                      onChange={(e) => setCarouselInput(e.target.value)}
+                      placeholder={isAr ? 'أضف رابط صورة للألبوم (حتى 10 صور)...' : 'Add slide image URL (up to 10)...'}
+                      maxLength={500}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={!carouselInput.trim() || mediaUrls.length >= 10}
+                      onClick={() => addCarouselUrl(carouselInput)}
+                    >
+                      <Plus size={14} /> {isAr ? 'إضافة' : 'Add'}
+                    </button>
+                  </div>
+                  {mediaUrls.length > 0 ? (
+                    <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
+                      {mediaUrls.map((url, idx) => (
+                        <div
+                          key={`${url}-${idx}`}
+                          style={{
+                            position: 'relative',
+                            width: 82,
+                            height: 82,
+                            borderRadius: 10,
+                            overflow: 'hidden',
+                            border: '1px solid var(--border-strong)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <img src={url} alt={`Slide ${idx + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          <span
+                            style={{
+                              position: 'absolute',
+                              top: 4,
+                              insetInlineStart: 4,
+                              background: 'rgba(0,0,0,0.72)',
+                              color: '#fff',
+                              fontSize: 10,
+                              fontWeight: 700,
+                              padding: '1px 5px',
+                              borderRadius: 6,
+                            }}
+                          >
+                            {idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeCarouselUrl(url)}
+                            aria-label="Remove slide"
+                            style={{
+                              position: 'absolute',
+                              top: 4,
+                              insetInlineEnd: 4,
+                              width: 20,
+                              height: 20,
+                              borderRadius: '50%',
+                              border: 'none',
+                              background: 'rgba(220,38,38,0.88)',
+                              color: '#fff',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    id="composer-media-url"
+                    className="input"
+                    value={mediaUrl}
+                    onChange={(e) => {
+                      setMediaUrl(e.target.value);
+                      if (e.target.value && mediaType === 'none') setMediaType('image');
+                    }}
+                    placeholder={t.composer.mediaUrlPlaceholder}
+                    maxLength={500}
+                  />
+                  <select
+                    className="select"
+                    style={{ width: 130, flexShrink: 0 }}
+                    value={mediaType}
+                    onChange={(e) => {
+                      const next = e.target.value as SocialPost['mediaType'];
+                      setMediaType(next);
+                      if (next === 'carousel') setPostFormat('carousel');
+                    }}
+                  >
+                    <option value="none">—</option>
+                    <option value="image">{t.media.image}</option>
+                    <option value="video">{t.media.video}</option>
+                    <option value="carousel">Carousel</option>
+                  </select>
+                </div>
+              )}
+
               {mediaAssets.length > 0 ? (
                 <div style={{ marginTop: 6 }}>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
-                    {t.composer.pickFromLibrary}
+                    {postFormat === 'carousel'
+                      ? isAr ? 'اضغط على أي صورة من المكتبة لإضافتها للألبوم:' : 'Click library assets to add slides to the carousel:'
+                      : t.composer.pickFromLibrary}
                   </div>
                   <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
                     {mediaAssets.map((asset) => {
-                      const active = mediaUrl === asset.url;
+                      const active = postFormat === 'carousel' ? mediaUrls.includes(asset.url) : mediaUrl === asset.url;
                       return (
                         <button
                           key={asset.id}
                           type="button"
                           onClick={() => {
-                            setMediaUrl(asset.url);
-                            setMediaType(asset.type);
+                            if (postFormat === 'carousel') {
+                              if (mediaUrls.includes(asset.url)) removeCarouselUrl(asset.url);
+                              else addCarouselUrl(asset.url);
+                            } else {
+                              setMediaUrl(asset.url);
+                              setMediaType(asset.type);
+                            }
                           }}
                           style={{
                             border: active ? '2px solid var(--accent)' : '1px solid var(--border-hairline)',
@@ -774,161 +1201,308 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
           </section>
         </div>
 
-        {/* Right: Live Interactive Platform Preview */}
+        {/* Right: Live Interactive Platform Preview & Instagram Grid */}
         <aside className="card card-pad" style={{ position: 'sticky', top: 82 }}>
-          <div className="card-header" style={{ marginBottom: 12 }}>
+          <div className="card-header" style={{ marginBottom: 10 }}>
             <h2 className="card-title">{t.composer.livePreview}</h2>
-            <PlatformBadge platform={previewPlatform} lang={lang} />
-          </div>
-
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
-            {(selectedPlatforms.length ? selectedPlatforms : PLATFORM_LIST.map((p) => p.id)).map((pid) => (
+            <div style={{ display: 'flex', gap: 4 }}>
               <button
-                key={pid}
                 type="button"
-                className={`chip chip-btn ${previewPlatform === pid ? 'selected' : ''}`}
-                onClick={() => setPreviewPlatform(pid)}
+                className={`chip chip-btn ${previewTab === 'post' ? 'selected' : ''}`}
+                style={{ padding: '4px 9px', fontSize: 11.5 }}
+                onClick={() => setPreviewTab('post')}
               >
-                <PlatformIcon platform={pid} size={13} />
-                <span>{PLATFORMS[pid].shortLabel}</span>
+                {isAr ? 'معاينة المنشور' : 'Post'}
               </button>
-            ))}
+              <button
+                type="button"
+                id="composer-ig-grid-tab"
+                className={`chip chip-btn ${previewTab === 'ig_grid' ? 'selected' : ''}`}
+                style={{ padding: '4px 9px', fontSize: 11.5 }}
+                onClick={() => setPreviewTab('ig_grid')}
+              >
+                <Grid size={12} /> {isAr ? 'شبكة إنستجرام' : 'IG Grid'}
+              </button>
+            </div>
           </div>
 
-          {/* Realistic Social Card */}
-          <div
-            style={{
-              border: '1px solid var(--border-strong)',
-              borderRadius: 14,
-              overflow: 'hidden',
-              background: 'var(--bg-canvas)',
-            }}
-          >
-            <div style={{ padding: '12px 14px', display: 'flex', alignItems: 'center', gap: 10 }}>
+          {previewTab === 'ig_grid' ? (
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, fontSize: 12, color: 'var(--text-secondary)' }}>
+                <strong>
+                  {accounts.find((a) => a.platform === 'instagram')?.handle || activeBusiness?.name || '@instagram'}
+                </strong>
+                <span>{isAr ? 'معاينة البروفايل 3×3' : '3×3 Feed Aesthetic'}</span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4, borderRadius: 12, overflow: 'hidden' }}>
+                {(() => {
+                  const draftVisual = postFormat === 'carousel' ? mediaUrls[0] || mediaUrl : mediaUrl;
+                  const igHistory = existingPosts
+                    .filter((p) => p.platforms.includes('instagram') && p.id !== editingPost?.id)
+                    .slice(0, 8);
+                  const tiles: { key: string; url?: string; label: string; isDraft?: boolean; isCarousel?: boolean }[] = [
+                    {
+                      key: 'current-draft',
+                      url: draftVisual || undefined,
+                      label: title || (isAr ? 'منشورك الجديد' : 'New Post'),
+                      isDraft: true,
+                      isCarousel: postFormat === 'carousel' && mediaUrls.length > 1,
+                    },
+                    ...igHistory.map((p) => ({
+                      key: p.id,
+                      url: p.mediaUrls?.[0] || p.mediaUrl,
+                      label: p.title,
+                      isCarousel: p.postFormat === 'carousel' || (p.mediaUrls?.length || 0) > 1,
+                    })),
+                  ];
+                  while (tiles.length < 9) {
+                    tiles.push({ key: `empty-${tiles.length}`, label: '' });
+                  }
+                  return tiles.slice(0, 9).map((tile) => (
+                    <div
+                      key={tile.key}
+                      style={{
+                        aspectRatio: '1 / 1',
+                        position: 'relative',
+                        background: tile.isDraft ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                        border: tile.isDraft ? '2px solid var(--accent)' : '1px solid var(--border-hairline)',
+                        overflow: 'hidden',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {tile.url ? (
+                        <img
+                          src={tile.url}
+                          alt={tile.label}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        />
+                      ) : tile.label ? (
+                        <span style={{ fontSize: 10.5, padding: 6, textAlign: 'center', color: 'var(--text-secondary)', lineHeight: 1.3 }}>
+                          {tile.label.slice(0, 28)}
+                        </span>
+                      ) : null}
+                      {tile.isDraft ? (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            bottom: 4,
+                            insetInlineStart: 4,
+                            background: 'var(--accent)',
+                            color: '#fff',
+                            fontSize: 9.5,
+                            fontWeight: 700,
+                            padding: '1px 5px',
+                            borderRadius: 4,
+                          }}
+                        >
+                          {isAr ? 'جديد' : 'NEW'}
+                        </span>
+                      ) : null}
+                      {tile.isCarousel ? (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            top: 4,
+                            insetInlineEnd: 4,
+                            background: 'rgba(0,0,0,0.65)',
+                            color: '#fff',
+                            padding: 3,
+                            borderRadius: 4,
+                            display: 'inline-flex',
+                          }}
+                        >
+                          <Images size={10} />
+                        </span>
+                      ) : null}
+                    </div>
+                  ));
+                })()}
+              </div>
+              <p style={{ margin: '10px 0 0', fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                {isAr
+                  ? 'أول مربع يوضح كيف سيظهر منشورك الجديد بجانب منشورات إنستجرام السابقة والمجدولة.'
+                  : 'The first square previews how your new post fits alongside your recent and scheduled Instagram grid.'}
+              </p>
+            </div>
+          ) : (
+            <>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+                {(selectedPlatforms.length ? selectedPlatforms : PLATFORM_LIST.map((p) => p.id)).map((pid) => (
+                  <button
+                    key={pid}
+                    type="button"
+                    className={`chip chip-btn ${previewPlatform === pid ? 'selected' : ''}`}
+                    onClick={() => setPreviewPlatform(pid)}
+                  >
+                    <PlatformIcon platform={pid} size={13} />
+                    <span>{PLATFORMS[pid].shortLabel}</span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Realistic Social Card */}
               <div
                 style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: '50%',
-                  background: PLATFORMS[previewPlatform].softBg,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: 14,
+                  overflow: 'hidden',
+                  background: 'var(--bg-canvas)',
                 }}
               >
-                <PlatformIcon platform={previewPlatform} size={18} />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 700, fontSize: 13.5 }}>
-                  {activeAccount?.displayName || 'Novel Social'}
+                <div style={{ padding: '12px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <div
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: '50%',
+                        background: PLATFORMS[previewPlatform].softBg,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <PlatformIcon platform={previewPlatform} size={18} />
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                        {activeAccount?.displayName || activeBusiness?.name || 'Novel Social'}
+                      </div>
+                      <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        {activeAccount?.handle || `@novel_${previewPlatform}`} ·{' '}
+                        {lang === 'ar' ? 'الآن' : 'Just now'}
+                      </div>
+                    </div>
+                  </div>
+                  <PlatformBadge platform={previewPlatform} lang={lang} compact />
                 </div>
-                <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                  {activeAccount?.handle || `@novel_${previewPlatform}`} ·{' '}
-                  {lang === 'ar' ? 'الآن' : 'Just now'}
-                </div>
-              </div>
-            </div>
 
-            {mediaUrl ? (
-              <div style={{ position: 'relative', background: '#0f1115' }}>
-                <img
-                  src={mediaUrl}
-                  alt={title || 'Preview'}
-                  style={{ width: '100%', maxHeight: 280, objectFit: 'cover', display: 'block' }}
-                />
-                {mediaType === 'video' ? (
-                  <span
-                    className="status-pill"
+                {(() => {
+                  const previewImg = postFormat === 'carousel' ? mediaUrls[0] || mediaUrl : mediaUrl;
+                  return previewImg ? (
+                    <div style={{ position: 'relative', background: '#0f1115' }}>
+                      <img
+                        src={previewImg}
+                        alt={title || 'Preview'}
+                        style={{
+                          width: '100%',
+                          maxHeight: postFormat === 'story' ? 360 : 280,
+                          objectFit: 'cover',
+                          display: 'block',
+                        }}
+                      />
+                      {postFormat === 'carousel' && mediaUrls.length > 1 ? (
+                        <span
+                          className="status-pill"
+                          style={{
+                            position: 'absolute',
+                            top: 10,
+                            insetInlineEnd: 10,
+                            background: 'rgba(0,0,0,0.75)',
+                            color: '#fff',
+                          }}
+                        >
+                          <Images size={11} /> 1 / {mediaUrls.length}
+                        </span>
+                      ) : null}
+                      {mediaType === 'video' || postFormat === 'reel' || postFormat === 'story' ? (
+                        <span
+                          className="status-pill"
+                          style={{
+                            position: 'absolute',
+                            bottom: 10,
+                            insetInlineStart: 10,
+                            background: 'rgba(0,0,0,0.72)',
+                            color: '#fff',
+                          }}
+                        >
+                          {postFormat === 'story' ? 'STORY 9:16' : 'VIDEO / REEL'}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        height: 150,
+                        background: 'var(--bg-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6,
+                        color: 'var(--text-muted)',
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <ImageIcon size={24} />
+                      <span>{t.composer.mediaSection}</span>
+                    </div>
+                  );
+                })()}
+
+                <div style={{ padding: '14px' }}>
+                  <div
                     style={{
-                      position: 'absolute',
-                      bottom: 10,
-                      insetInlineStart: 10,
-                      background: 'rgba(0,0,0,0.72)',
-                      color: '#fff',
+                      fontSize: 13.5,
+                      lineHeight: 1.6,
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
                     }}
                   >
-                    VIDEO / REEL
-                  </span>
-                ) : null}
-              </div>
-            ) : (
-              <div
-                style={{
-                  height: 150,
-                  background: 'var(--bg-subtle)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 6,
-                  color: 'var(--text-muted)',
-                  fontSize: 12.5,
-                }}
-              >
-                <ImageIcon size={24} />
-                <span>{t.composer.mediaSection}</span>
-              </div>
-            )}
+                    {fullCaptionPreview ||
+                      (lang === 'ar'
+                        ? 'سيظهر نص المنشور والهاشتاجات هنا مباشرة أثناء الكتابة...'
+                        : 'Your post caption and hashtags preview live as you type...')}
+                  </div>
 
-            <div style={{ padding: '14px' }}>
-              <div
-                style={{
-                  fontSize: 13.5,
-                  lineHeight: 1.6,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                }}
-              >
-                {fullCaptionPreview ||
-                  (lang === 'ar'
-                    ? 'سيظهر نص المنشور والهاشتاجات هنا مباشرة أثناء الكتابة...'
-                    : 'Your post caption and hashtags preview live as you type...')}
-              </div>
+                  {firstComment.trim() ? (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border-hairline)',
+                        fontSize: 12,
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <strong style={{ color: 'var(--text-primary)' }}>
+                        {lang === 'ar' ? 'أول تعليق:' : 'First comment:'}
+                      </strong>{' '}
+                      {firstComment}
+                    </div>
+                  ) : null}
 
-              {firstComment.trim() ? (
-                <div
-                  style={{
-                    marginTop: 12,
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border-hairline)',
-                    fontSize: 12,
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <strong style={{ color: 'var(--text-primary)' }}>
-                    {lang === 'ar' ? 'أول تعليق:' : 'First comment:'}
-                  </strong>{' '}
-                  {firstComment}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginTop: 14,
+                      paddingTop: 10,
+                      borderTop: '1px solid var(--border-hairline)',
+                      color: 'var(--text-muted)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Heart size={14} /> {lang === 'ar' ? 'إعجاب' : 'Like'}
+                    </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <MessageCircle size={14} /> {lang === 'ar' ? 'تعليق' : 'Comment'}
+                    </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Share2 size={14} /> {lang === 'ar' ? 'مشاركة' : 'Share'}
+                    </span>
+                  </div>
                 </div>
-              ) : null}
-
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginTop: 14,
-                  paddingTop: 10,
-                  borderTop: '1px solid var(--border-hairline)',
-                  color: 'var(--text-muted)',
-                  fontSize: 12,
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Heart size={14} /> {lang === 'ar' ? 'إعجاب' : 'Like'}
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <MessageCircle size={14} /> {lang === 'ar' ? 'تعليق' : 'Comment'}
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Share2 size={14} /> {lang === 'ar' ? 'مشاركة' : 'Share'}
-                </span>
               </div>
-            </div>
-          </div>
+            </>
+          )}
 
           <div
             style={{

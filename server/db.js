@@ -241,12 +241,36 @@ export async function initDatabase() {
       // Column already exists
     }
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS approval_links (
+        id VARCHAR(64) PRIMARY KEY,
+        owner_id VARCHAR(64) NOT NULL,
+        business_id VARCHAR(64) NOT NULL DEFAULT '',
+        token_hash VARCHAR(64) NOT NULL UNIQUE,
+        title VARCHAR(160) NOT NULL DEFAULT '',
+        expires_at VARCHAR(40) NOT NULL,
+        created_by VARCHAR(64) NOT NULL DEFAULT '',
+        created_at VARCHAR(40) NOT NULL,
+        revoked_at VARCHAR(40) DEFAULT NULL,
+        INDEX idx_approval_owner (owner_id),
+        INDEX idx_approval_biz (business_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
     for (const column of [
       'posts ADD COLUMN channel_ids_json TEXT',
       'posts ADD COLUMN publish_results_json TEXT',
+      'posts ADD COLUMN platform_overrides_json TEXT',
+      'posts ADD COLUMN media_urls_json TEXT',
+      "posts ADD COLUMN post_format VARCHAR(24) NOT NULL DEFAULT 'post'",
       'inbox_items ADD COLUMN external_id VARCHAR(190)',
       'inbox_items ADD COLUMN reply_url VARCHAR(500)',
       'inbox_items ADD COLUMN reply_status VARCHAR(24)',
+      'inbox_items ADD COLUMN channel_id VARCHAR(128)',
+      "inbox_items ADD COLUMN source_type VARCHAR(32) NOT NULL DEFAULT 'manual'",
+      "inbox_items ADD COLUMN assigned_to VARCHAR(120) DEFAULT ''",
+      "inbox_items ADD COLUMN category VARCHAR(32) NOT NULL DEFAULT 'general'",
+      'inbox_items ADD COLUMN external_post_id VARCHAR(190)',
       'team_members ADD COLUMN user_id VARCHAR(64)',
       'team_members ADD COLUMN invite_hash VARCHAR(64)',
       'team_members ADD COLUMN invite_expires_at VARCHAR(40)',
@@ -259,6 +283,7 @@ export async function initDatabase() {
       'users ADD COLUMN verify_expires_at VARCHAR(40)',
       'businesses ADD COLUMN brand_voice VARCHAR(200)',
       'businesses ADD COLUMN default_hashtags_json TEXT',
+      'businesses ADD COLUMN publishing_paused TINYINT(1) NOT NULL DEFAULT 0',
     ]) {
       try {
         await pool.query(`ALTER TABLE ${column}`);

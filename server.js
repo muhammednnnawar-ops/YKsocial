@@ -7,6 +7,7 @@ import { canSendEmail } from './server/mail.js';
 import { renewExpiredTokens, runDueScheduledPosts, syncMetrics } from './server/publishing.js';
 import { registerAdminRoutes } from './server/routes/admin.js';
 import { registerAiRoutes } from './server/routes/ai.js';
+import { registerApprovalRoutes } from './server/routes/approvals.js';
 import { registerAuthRoutes } from './server/routes/auth.js';
 import { registerOAuthRoutes } from './server/routes/oauth.js';
 import { registerPublishingRoutes } from './server/routes/publishing.js';
@@ -116,6 +117,7 @@ registerAuthRoutes(app);
 registerWorkspaceRoutes(app);
 registerOAuthRoutes(app);
 registerPublishingRoutes(app);
+registerApprovalRoutes(app);
 registerAiRoutes(app);
 registerAdminRoutes(app);
 

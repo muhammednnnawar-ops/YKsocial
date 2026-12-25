@@ -1,18 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar as CalendarIcon,
+  Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Edit3,
+  ExternalLink,
   List,
+  PauseCircle,
+  PlayCircle,
   Plus,
   Send,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
 import {
   PLATFORM_LIST,
+  type ApprovalLink,
+  type Business,
   type Language,
   type PlatformId,
   type SocialPost,
@@ -24,12 +32,17 @@ import { PublishResults } from './PublishResults';
 interface CalendarViewProps {
   t: TranslationBundle;
   lang: Language;
+  activeBusiness?: Business | null;
   posts: SocialPost[];
   onScheduleOnDate: (dateStr: string) => void;
   onEditPost: (post: SocialPost) => void;
   onDuplicatePost?: (post: SocialPost) => void;
   onPublishPost: (post: SocialPost) => void;
   onDeletePost: (postId: string) => void;
+  onToggleBusinessPause?: (biz: Business) => Promise<void>;
+  onListApprovalLinks?: () => Promise<ApprovalLink[]>;
+  onCreateApprovalLink?: (payload: { businessId?: string; title: string; expiresInDays: number }) => Promise<ApprovalLink | null>;
+  onRevokeApprovalLink?: (id: string) => Promise<void>;
   mayEdit: boolean;
   mayPublish: boolean;
   publishingId: string | null;
@@ -38,16 +51,22 @@ interface CalendarViewProps {
 export const CalendarView: React.FC<CalendarViewProps> = ({
   t,
   lang,
+  activeBusiness,
   posts,
   onScheduleOnDate,
   onEditPost,
   onDuplicatePost,
   onPublishPost,
   onDeletePost,
+  onToggleBusinessPause,
+  onListApprovalLinks,
+  onCreateApprovalLink,
+  onRevokeApprovalLink,
   mayEdit,
   mayPublish,
   publishingId,
 }) => {
+  const isAr = lang === 'ar';
   // Same rules as the server: without "publish", only drafts and posts awaiting approval can be removed
   const editable = (post: SocialPost) => mayEdit && canEdit(post) && (mayPublish || post.status !== 'scheduled');
   const deletable = (post: SocialPost) => mayPublish || (mayEdit && ['draft', 'pending_approval'].includes(post.status));
@@ -61,6 +80,60 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
   const [selectedPost, setSelectedPost] = useState<SocialPost | null>(null);
+  const [pausing, setPausing] = useState(false);
+
+  // External client approval modal state
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [approvalLinks, setApprovalLinks] = useState<ApprovalLink[]>([]);
+  const [newLinkTitle, setNewLinkTitle] = useState('');
+  const [newLinkDays, setNewLinkDays] = useState(14);
+  const [creatingLink, setCreatingLink] = useState(false);
+  const [freshUrl, setFreshUrl] = useState('');
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const openReviewModal = async () => {
+    setReviewModalOpen(true);
+    setFreshUrl('');
+    setNewLinkTitle(
+      activeBusiness
+        ? isAr ? `خطة محتوى ${activeBusiness.name}` : `${activeBusiness.name} Content Plan`
+        : isAr ? 'خطة المحتوى للمراجعة' : 'Content Plan for Review'
+    );
+    if (onListApprovalLinks) {
+      const links = await onListApprovalLinks();
+      setApprovalLinks(links);
+    }
+  };
+
+  const handleCreateReviewLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreateApprovalLink) return;
+    setCreatingLink(true);
+    try {
+      const created = await onCreateApprovalLink({
+        businessId: activeBusiness?.id,
+        title: newLinkTitle.trim() || activeBusiness?.name || 'Content Plan',
+        expiresInDays: newLinkDays,
+      });
+      if (created?.url) {
+        setFreshUrl(created.url);
+        setApprovalLinks((prev) => [created, ...prev]);
+      }
+    } finally {
+      setCreatingLink(false);
+    }
+  };
+
+  const handleCopyFreshUrl = async () => {
+    if (!freshUrl) return;
+    try {
+      await navigator.clipboard.writeText(freshUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
 
   const filteredPosts = useMemo(() => {
     return posts.filter((p) => {
@@ -151,6 +224,27 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <p className="page-subtitle">{t.calendar.subtitle}</p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {mayPublish && onCreateApprovalLink ? (
+            <button id="calendar-client-review-btn" className="btn btn-secondary btn-sm" onClick={openReviewModal}>
+              <Share2 size={14} /> {isAr ? 'رابط موافقة للعميل' : 'Client Approval Link'}
+            </button>
+          ) : null}
+          {mayPublish && activeBusiness && onToggleBusinessPause ? (
+            <button
+              id="calendar-crisis-pause-btn"
+              className={`btn btn-sm ${activeBusiness.publishingPaused ? 'btn-primary' : 'btn-danger-soft'}`}
+              disabled={pausing}
+              onClick={async () => {
+                setPausing(true);
+                await onToggleBusinessPause(activeBusiness).finally(() => setPausing(false));
+              }}
+            >
+              {activeBusiness.publishingPaused ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+              {activeBusiness.publishingPaused
+                ? isAr ? 'استئناف الجدولة' : 'Resume Schedule'
+                : isAr ? 'إيقاف طوارئ (Pause All)' : 'Pause All'}
+            </button>
+          ) : null}
           <button
             className={`btn btn-sm ${viewMode === 'month' ? 'btn-primary' : 'btn-secondary'}`}
             onClick={() => setViewMode('month')}
@@ -165,6 +259,26 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </button>
         </div>
       </div>
+
+      {activeBusiness?.publishingPaused ? (
+        <div role="status" className="banner banner-warning" style={{ padding: '12px 16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1 }}>
+            <AlertTriangle size={18} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+            <div style={{ fontSize: 13 }}>
+              <strong style={{ display: 'block' }}>
+                {isAr
+                  ? `وضع إيقاف الطوارئ مفعّل على "${activeBusiness.name}"`
+                  : `Crisis Pause is active for "${activeBusiness.name}"`}
+              </strong>
+              <span style={{ color: 'var(--text-secondary)' }}>
+                {isAr
+                  ? 'كل المنشورات المجدولة لهذا النشاط موقوفة مؤقتاً ولن تُنشر تلقائياً حتى تضغط "استئناف الجدولة".'
+                  : 'All scheduled posts for this business are held until you click Resume Schedule.'}
+              </span>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Filter Bar */}
       <div className="card card-pad" style={{ padding: '12px 16px' }}>
@@ -477,6 +591,147 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <Trash2 size={14} /> {t.actions.delete}
                 </button>
               ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {reviewModalOpen ? (
+        <div className="modal-backdrop" onClick={() => setReviewModalOpen(false)}>
+          <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 17 }}>
+                  {isAr ? 'رابط موافقة خارجي للعميل' : 'External Client Approval Link'}
+                </h3>
+                <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  {isAr
+                    ? 'شارك رابطاً آمناً مع العميل لمراجعة واعتماد المنشورات المعلقة والمجدولة بدون تسجيل دخول.'
+                    : 'Share a secure link so your client can review & approve upcoming posts with no login.'}
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleCreateReviewLink} style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
+              <label className="field">
+                <span className="field-label">{isAr ? 'عنوان خطة المراجعة' : 'Review Plan Title'}</span>
+                <input
+                  id="approval-link-title-input"
+                  className="input"
+                  value={newLinkTitle}
+                  onChange={(e) => setNewLinkTitle(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">{isAr ? 'مدة صلاحية الرابط' : 'Link Validity'}</span>
+                <select
+                  className="select"
+                  value={newLinkDays}
+                  onChange={(e) => setNewLinkDays(Number(e.target.value))}
+                >
+                  <option value={7}>{isAr ? '7 أيام' : '7 days'}</option>
+                  <option value={14}>{isAr ? '14 يوم (موصى به)' : '14 days (Recommended)'}</option>
+                  <option value={30}>{isAr ? '30 يوم' : '30 days'}</option>
+                </select>
+              </label>
+              <button
+                id="create-approval-link-submit"
+                type="submit"
+                className="btn btn-primary"
+                disabled={creatingLink}
+              >
+                <Share2 size={14} />{' '}
+                {creatingLink
+                  ? '...'
+                  : isAr ? 'إنشاء رابط مراجعة جديد' : 'Generate New Approval Link'}
+              </button>
+            </form>
+
+            {freshUrl ? (
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  background: 'var(--emerald-soft)',
+                  border: '1px solid rgba(45, 212, 191, 0.25)',
+                  marginBottom: 14,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--emerald)' }}>
+                  {isAr ? 'تم إنشاء الرابط بنجاح — انسخه الآن (يظهر مرة واحدة للأمان):' : 'Link created — copy it now (shown once for security):'}
+                </div>
+                <input className="input mono" readOnly value={freshUrl} style={{ fontSize: 11.5 }} />
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={handleCopyFreshUrl}>
+                    {copiedUrl ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedUrl ? (isAr ? 'تم النسخ!' : 'Copied!') : isAr ? 'نسخ الرابط' : 'Copy Link'}
+                  </button>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(
+                      `${isAr ? 'مرحباً! يمكنك مراجعة واعتماد خطة المحتوى من هنا:' : 'Hi! Please review and approve our upcoming content plan here:'} ${freshUrl}`
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary btn-sm"
+                  >
+                    <ExternalLink size={13} /> {isAr ? 'مشاركة عبر واتساب' : 'Share on WhatsApp'}
+                  </a>
+                </div>
+              </div>
+            ) : null}
+
+            {approvalLinks.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  {isAr ? 'الروابط النشطة حالياً' : 'Active Links'} ({approvalLinks.length})
+                </div>
+                {approvalLinks.map((lnk) => (
+                  <div
+                    key={lnk.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: 'var(--bg-subtle)',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {lnk.title}
+                      </strong>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {isAr ? 'ينتهي:' : 'Expires:'} {new Date(lnk.expiresAt).toLocaleDateString(isAr ? 'ar-EG' : 'en-US')}
+                      </span>
+                    </div>
+                    {onRevokeApprovalLink ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger-soft btn-sm"
+                        onClick={async () => {
+                          await onRevokeApprovalLink(lnk.id);
+                          setApprovalLinks((prev) => prev.filter((item) => item.id !== lnk.id));
+                        }}
+                      >
+                        <Trash2 size={12} /> {isAr ? 'إلغاء' : 'Revoke'}
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setReviewModalOpen(false)}>
+                {isAr ? 'إغلاق' : 'Close'}
+              </button>
             </div>
           </div>
         </div>

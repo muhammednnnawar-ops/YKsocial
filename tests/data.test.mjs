@@ -461,3 +461,128 @@ test('auto-organize creates one business per Facebook page and pairs linked Inst
   }
 });
 
+test('external client approval link reviews, approves, requests edits, and revokes safely', async () => {
+  const u = await signUp();
+  const bizId = await u.business('Novel Agency Client');
+  const postId = await u.draft({
+    businessId: bizId,
+    title: 'Ramadan Campaign',
+    content: 'Main copy',
+    status: 'pending_approval',
+    scheduledAt: new Date(Date.now() + 86400_000).toISOString(),
+  });
+
+  const created = await u.post('/api/approvals/links', {
+    businessId: bizId,
+    title: 'Q2 Content Plan',
+    expiresInDays: 7,
+  });
+  assert.equal(created.status, 201);
+  assert.ok(created.json.url.includes('?review='));
+  const rawToken = new URL(created.json.url).searchParams.get('review');
+  const [[row]] = await db.query('SELECT * FROM approval_links WHERE id = ?', [created.json.id]);
+  assert.ok(!JSON.stringify(row).includes(rawToken), 'raw review token is never stored');
+
+  // Public client GET requires no auth header
+  const pub = await call('GET', `/api/public/review/${rawToken}`);
+  assert.equal(pub.status, 200);
+  assert.equal(pub.json.business.name, 'Novel Agency Client');
+  assert.equal(pub.json.posts.length, 1);
+
+  // Client requests edits
+  const reqEdit = await call('POST', `/api/public/review/${rawToken}/posts/${postId}`, {
+    body: { decision: 'request_changes', clientName: 'Ahmed', note: 'Change price to 499' },
+  });
+  assert.equal(reqEdit.status, 200);
+  assert.equal(reqEdit.json.status, 'draft');
+  assert.ok(reqEdit.json.approvalNote.includes('Ahmed'));
+
+  // Client approves
+  const approved = await call('POST', `/api/public/review/${rawToken}/posts/${postId}`, {
+    body: { decision: 'approve', clientName: 'Ahmed', note: 'Looks great!' },
+  });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.json.status, 'scheduled');
+
+  // Revoking immediately invalidates the link
+  assert.equal((await u.delete(`/api/approvals/links/${created.json.id}`)).status, 200);
+  assert.equal((await call('GET', `/api/public/review/${rawToken}`)).status, 404);
+});
+
+test('crisis pause holds scheduled posts for a business until resumed', async () => {
+  const u = await signUp();
+  const bizId = await u.business('Crisis Test Brand');
+  await u.post('/api/accounts', {
+    businessId: bizId,
+    platform: 'x',
+    displayName: 'X',
+    handle: '@x',
+    autoPublish: true,
+    webhookUrl: 'https://hook.example.com/ok',
+  });
+  const postId = await u.draft({ businessId: bizId, status: 'scheduled', scheduledAt: PAST });
+
+  // Enable Crisis Pause
+  const paused = await u.patch(`/api/businesses/${bizId}`, { publishingPaused: true });
+  assert.equal(paused.status, 200);
+  assert.equal(paused.json.publishingPaused, true);
+  await u.post('/api/cron/publish-due');
+  const [[stillScheduled]] = await db.query('SELECT status FROM posts WHERE id = ?', [postId]);
+  assert.equal(stillScheduled.status, 'scheduled', 'paused business posts are held');
+
+  // Resume schedule
+  assert.equal((await u.patch(`/api/businesses/${bizId}`, { publishingPaused: false })).status, 200);
+  await u.post('/api/cron/publish-due');
+  const [[afterResume]] = await db.query('SELECT status FROM posts WHERE id = ?', [postId]);
+  assert.equal(afterResume.status, 'published', 'resumed business posts publish normally');
+});
+
+test('carousel mediaUrls, per-platform overrides, inbox metadata, and AI report summary work end-to-end', async () => {
+  const u = await signUp();
+  const bizId = await u.business('Pro Studio Brand');
+  const postId = await u.draft({
+    businessId: bizId,
+    title: 'Multi-Slide Launch',
+    content: 'Default caption',
+    platforms: ['facebook', 'instagram', 'x'],
+    postFormat: 'carousel',
+    mediaType: 'carousel',
+    mediaUrls: ['https://cdn.example.com/1.jpg', 'https://cdn.example.com/2.jpg'],
+    platformOverrides: { x: { content: 'Short tweet version!' } },
+  });
+  assert.ok(postId);
+
+  const inboxCreated = await u.post('/api/inbox', {
+    businessId: bizId,
+    platform: 'instagram',
+    senderName: 'Mona',
+    message: 'بكام السعر؟',
+  });
+  assert.equal(inboxCreated.status, 201);
+  assert.equal(
+    (await u.patch(`/api/inbox/${inboxCreated.json.id}`, { assignedTo: 'Sara', category: 'lead' })).status,
+    200
+  );
+
+  const ws = await u.workspace();
+  const savedPost = ws.posts.find((p) => p.id === postId);
+  assert.equal(savedPost.postFormat, 'carousel');
+  assert.deepEqual(savedPost.mediaUrls, ['https://cdn.example.com/1.jpg', 'https://cdn.example.com/2.jpg']);
+  assert.equal(savedPost.platformOverrides.x.content, 'Short tweet version!');
+
+  const savedInbox = ws.inbox.find((i) => i.id === inboxCreated.json.id);
+  assert.equal(savedInbox.assignedTo, 'Sara');
+  assert.equal(savedInbox.category, 'lead');
+
+  const reportSummary = await u.post('/api/ai/report-summary', {
+    businessName: 'Pro Studio Brand',
+    language: 'ar',
+    rangeLabel: 'آخر 30 يوم',
+    metrics: { impressions: 12000, engagements: 840, engagementRate: 7, publishedCount: 14, followers: 5200 },
+  });
+  assert.equal(reportSummary.status, 200);
+  assert.ok(reportSummary.json.summary.includes('Pro Studio Brand'));
+  assert.ok(reportSummary.json.recommendations.length >= 3);
+});
+
+

@@ -30,7 +30,30 @@ import {
   requireAuth,
   scope,
 } from '../db.js';
+import { replyToMetaInboxItem, syncMetaInbox } from '../metaInbox.js';
 import { decryptStoredToken, hashToken, openText, parseWebhookUrl, postWebhook, sealText } from '../security.js';
+
+const POST_FORMATS = ['post', 'carousel', 'reel', 'story'];
+const INBOX_CATEGORIES = ['general', 'inquiry', 'complaint', 'lead', 'praise'];
+
+function cleanPlatformOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [pl, val] of Object.entries(raw)) {
+    if (!VALID_PLATFORMS.includes(pl) || !val || typeof val !== 'object') continue;
+    const entry = {};
+    if (typeof val.content === 'string' && val.content.trim()) entry.content = val.content.trim().slice(0, 5000);
+    if (typeof val.firstComment === 'string' && val.firstComment.trim()) entry.firstComment = val.firstComment.trim().slice(0, 1000);
+    if (Object.keys(entry).length) out[pl] = entry;
+  }
+  return out;
+}
+
+function cleanMediaUrls(raw, fallbackUrl = '') {
+  const list = Array.isArray(raw) ? raw.map((u) => String(u || '').trim().slice(0, 500)).filter(Boolean).slice(0, 10) : [];
+  if (!list.length && fallbackUrl) return [String(fallbackUrl).trim().slice(0, 500)];
+  return list;
+}
 
 // Editors prepare posts; scheduling and publishing need someone with the "publish" permission
 const EDITOR_STATUSES = ['draft', 'pending_approval'];
@@ -86,6 +109,7 @@ export function registerWorkspaceRoutes(app) {
           description: r.description || undefined,
           brandVoice: r.brand_voice || undefined,
           defaultHashtags: safeJsonParse(r.default_hashtags_json, []),
+          publishingPaused: Boolean(r.publishing_paused),
           createdAt: r.created_at,
           updatedAt: r.updated_at,
         })),
@@ -117,12 +141,15 @@ export function registerWorkspaceRoutes(app) {
           scheduledAt: r.scheduled_at || undefined,
           publishedAt: r.published_at || undefined,
           mediaUrl: r.media_url || undefined,
+          mediaUrls: safeJsonParse(r.media_urls_json, []),
           mediaType: r.media_type,
+          postFormat: r.post_format || 'post',
           hashtags: safeJsonParse(r.hashtags_json, []),
           campaign: r.campaign || undefined,
           firstComment: r.first_comment || undefined,
           approvalNote: r.approval_note || undefined,
           channelIds: safeJsonParse(r.channel_ids_json, {}),
+          platformOverrides: safeJsonParse(r.platform_overrides_json, {}),
           publishResults: safeJsonParse(r.publish_results_json, []),
           metrics: safeJsonParse(r.metrics_json, { impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }),
           createdAt: r.created_at,
@@ -132,8 +159,12 @@ export function registerWorkspaceRoutes(app) {
           id: r.id,
           ownerId: r.owner_id,
           businessId: r.business_id || undefined,
+          channelId: r.channel_id || undefined,
           platform: r.platform,
           type: r.type,
+          sourceType: r.source_type || 'manual',
+          category: r.category || 'general',
+          assignedTo: r.assigned_to || undefined,
           senderName: r.sender_name,
           senderHandle: r.sender_handle,
           message: openText(r.message) ?? UNREADABLE_MESSAGE,
@@ -142,7 +173,7 @@ export function registerWorkspaceRoutes(app) {
           replyText: r.reply_text ? openText(r.reply_text) ?? UNREADABLE_MESSAGE : undefined,
           repliedAt: r.replied_at || undefined,
           replyStatus: r.reply_status || undefined,
-          canReply: Boolean(r.reply_url),
+          canReply: Boolean(r.reply_url || r.source_type === 'meta_comment' || r.source_type === 'meta_dm'),
           createdAt: r.created_at,
         })),
         media: mediaRows.map((r) => ({
@@ -250,15 +281,16 @@ export function registerWorkspaceRoutes(app) {
       const [rows] = await pool.query('SELECT * FROM businesses WHERE id = ? AND owner_id = ? LIMIT 1', [req.params.id, req.user.uid]);
       if (!rows.length) return res.status(404).json({ error: 'Business not found' });
       const b = rows[0];
-      const { name, industry, brandColor, timezone, website, description, brandVoice, defaultHashtags } = req.body || {};
+      const { name, industry, brandColor, timezone, website, description, brandVoice, defaultHashtags, publishingPaused } = req.body || {};
       const nextName = name !== undefined ? String(name).trim().slice(0, 100) : b.name;
       const nextIndustry = industry !== undefined ? String(industry).trim().slice(0, 60) : b.industry;
       if (!nextName || !nextIndustry) return res.status(400).json({ error: 'Name and industry are required' });
       let nextWebsite = website !== undefined ? String(website || '').trim().slice(0, 250) : b.website || '';
       if (nextWebsite && !/^https?:\/\//i.test(nextWebsite)) nextWebsite = `https://${nextWebsite}`;
+      const nextPaused = typeof publishingPaused === 'boolean' ? (publishingPaused ? 1 : 0) : Number(b.publishing_paused || 0);
       const now = new Date().toISOString();
       await pool.query(
-        `UPDATE businesses SET name=?, industry=?, brand_color=?, timezone=?, website=?, description=?, brand_voice=?, default_hashtags_json=?, updated_at=?
+        `UPDATE businesses SET name=?, industry=?, brand_color=?, timezone=?, website=?, description=?, brand_voice=?, default_hashtags_json=?, publishing_paused=?, updated_at=?
          WHERE id = ? AND owner_id = ?`,
         [
           nextName,
@@ -269,12 +301,13 @@ export function registerWorkspaceRoutes(app) {
           description !== undefined ? String(description || '').trim().slice(0, 400) : b.description || '',
           brandVoice !== undefined ? String(brandVoice || '').trim().slice(0, 200) : b.brand_voice || '',
           defaultHashtags !== undefined ? JSON.stringify(cleanTagsArray(defaultHashtags)) : b.default_hashtags_json || '[]',
+          nextPaused,
           now,
           req.params.id,
           req.user.uid,
         ]
       );
-      res.json({ ok: true });
+      res.json({ ok: true, publishingPaused: Boolean(nextPaused) });
     } catch (err) {
       console.error('Update business error:', err);
       res.status(500).json({ error: 'Failed to update business' });
@@ -520,7 +553,23 @@ export function registerWorkspaceRoutes(app) {
   // ================= POSTS CRUD =================
   app.post('/api/posts', requireAuth, can('content'), async (req, res) => {
     try {
-      const { title = '', content = '', platforms = [], status = 'draft', scheduledAt = null, mediaUrl = '', mediaType = 'none', hashtags = [], campaign = '', firstComment = '', businessId = '', channelIds } = req.body || {};
+      const {
+        title = '',
+        content = '',
+        platforms = [],
+        status = 'draft',
+        scheduledAt = null,
+        mediaUrl = '',
+        mediaUrls = [],
+        mediaType = 'none',
+        postFormat = 'post',
+        hashtags = [],
+        campaign = '',
+        firstComment = '',
+        businessId = '',
+        channelIds,
+        platformOverrides = {},
+      } = req.body || {};
       const validPl = (Array.isArray(platforms) ? platforms : []).filter((p) => VALID_PLATFORMS.includes(p));
       if (!validPl.length) return res.status(400).json({ error: 'Select at least one platform' });
       if (!mayUsePlatforms(req.ws, validPl)) return platformDenied(res);
@@ -528,10 +577,34 @@ export function registerWorkspaceRoutes(app) {
       const now = new Date().toISOString();
       const safeStatus = ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : 'draft';
       if (safeStatus === 'scheduled' && !mayPublish(req.ws)) return needsApprover(res);
+      const cleanUrls = cleanMediaUrls(mediaUrls, mediaUrl);
+      const primaryMediaUrl = String(mediaUrl || cleanUrls[0] || '').slice(0, 500);
+      const safeFormat = oneOf(postFormat, POST_FORMATS, cleanUrls.length > 1 ? 'carousel' : 'post');
       await pool.query(
-        `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_url, media_type, hashtags_json, campaign, first_comment, channel_ids_json, metrics_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, req.ws.ownerId, businessFor(req.ws, businessId), String(title).trim().slice(0, 160), String(content).trim().slice(0, 5000), JSON.stringify(validPl), safeStatus, toIsoDateOrNull(scheduledAt), String(mediaUrl || '').slice(0, 500), oneOf(mediaType, MEDIA_TYPES, 'none'), JSON.stringify(Array.isArray(hashtags) ? hashtags.slice(0, 30) : []), String(campaign || '').slice(0, 100), String(firstComment || '').slice(0, 1000), JSON.stringify(cleanChannelIds(channelIds)), JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }), now, now]
+        `INSERT INTO posts (id, owner_id, business_id, title, content, platforms_json, status, scheduled_at, media_url, media_urls_json, media_type, post_format, hashtags_json, campaign, first_comment, channel_ids_json, platform_overrides_json, metrics_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          req.ws.ownerId,
+          businessFor(req.ws, businessId),
+          String(title).trim().slice(0, 160),
+          String(content).trim().slice(0, 5000),
+          JSON.stringify(validPl),
+          safeStatus,
+          toIsoDateOrNull(scheduledAt),
+          primaryMediaUrl,
+          JSON.stringify(cleanUrls),
+          oneOf(mediaType, MEDIA_TYPES, cleanUrls.length > 1 ? 'carousel' : 'none'),
+          safeFormat,
+          JSON.stringify(Array.isArray(hashtags) ? hashtags.slice(0, 30) : []),
+          String(campaign || '').slice(0, 100),
+          String(firstComment || '').slice(0, 1000),
+          JSON.stringify(cleanChannelIds(channelIds)),
+          JSON.stringify(cleanPlatformOverrides(platformOverrides)),
+          JSON.stringify({ impressions: 0, likes: 0, comments: 0, shares: 0, clicks: 0 }),
+          now,
+          now,
+        ]
       );
       res.status(201).json({ id });
     } catch (err) {
@@ -542,7 +615,23 @@ export function registerWorkspaceRoutes(app) {
 
   app.patch('/api/posts/:id', requireAuth, can('content'), async (req, res) => {
     try {
-      const { title, content, platforms, status, scheduledAt, mediaUrl, mediaType, hashtags, campaign, firstComment, approvalNote, channelIds } = req.body || {};
+      const {
+        title,
+        content,
+        platforms,
+        status,
+        scheduledAt,
+        mediaUrl,
+        mediaUrls,
+        mediaType,
+        postFormat,
+        hashtags,
+        campaign,
+        firstComment,
+        approvalNote,
+        channelIds,
+        platformOverrides,
+      } = req.body || {};
       const mine = scope(req.ws);
       const [rows] = await pool.query(`SELECT * FROM posts WHERE id = ? AND ${mine} LIMIT 1`, [req.params.id]);
       if (!rows.length) return res.status(404).json({ error: 'Post not found' });
@@ -554,9 +643,19 @@ export function registerWorkspaceRoutes(app) {
         if (p.status === 'scheduled' || nextStatus === 'scheduled') return needsApprover(res);
         if (!EDITOR_STATUSES.includes(nextStatus)) nextStatus = 'draft';
       }
+      const nextMediaUrlsJson =
+        mediaUrls !== undefined
+          ? JSON.stringify(cleanMediaUrls(mediaUrls, mediaUrl !== undefined ? mediaUrl : p.media_url))
+          : p.media_urls_json || '[]';
+      const nextPrimaryMedia =
+        mediaUrl !== undefined
+          ? String(mediaUrl).slice(0, 500)
+          : mediaUrls !== undefined
+            ? cleanMediaUrls(mediaUrls)[0] || ''
+            : p.media_url;
       const now = new Date().toISOString();
       const [updated] = await pool.query(
-        `UPDATE posts SET title=?, content=?, platforms_json=?, status=?, scheduled_at=?, media_url=?, media_type=?, hashtags_json=?, campaign=?, first_comment=?, approval_note=?, channel_ids_json=?, updated_at=?
+        `UPDATE posts SET title=?, content=?, platforms_json=?, status=?, scheduled_at=?, media_url=?, media_urls_json=?, media_type=?, post_format=?, hashtags_json=?, campaign=?, first_comment=?, approval_note=?, channel_ids_json=?, platform_overrides_json=?, updated_at=?
          WHERE id=? AND ${mine} AND status=? AND status NOT IN ('publishing', 'published')`,
         [
           title !== undefined ? String(title).slice(0, 160) : p.title,
@@ -564,13 +663,16 @@ export function registerWorkspaceRoutes(app) {
           JSON.stringify(validPl),
           nextStatus,
           scheduledAt !== undefined ? toIsoDateOrNull(scheduledAt) : p.scheduled_at,
-          mediaUrl !== undefined ? String(mediaUrl).slice(0, 500) : p.media_url,
+          nextPrimaryMedia,
+          nextMediaUrlsJson,
           oneOf(mediaType, MEDIA_TYPES, p.media_type),
+          postFormat !== undefined ? oneOf(postFormat, POST_FORMATS, p.post_format || 'post') : p.post_format || 'post',
           Array.isArray(hashtags) ? JSON.stringify(hashtags.slice(0, 30)) : p.hashtags_json,
           campaign !== undefined ? String(campaign).slice(0, 100) : p.campaign,
           firstComment !== undefined ? String(firstComment).slice(0, 1000) : p.first_comment,
           approvalNote !== undefined ? String(approvalNote).slice(0, 500) : p.approval_note,
           channelIds !== undefined ? JSON.stringify(cleanChannelIds(channelIds)) : p.channel_ids_json,
+          platformOverrides !== undefined ? JSON.stringify(cleanPlatformOverrides(platformOverrides)) : p.platform_overrides_json || '{}',
           now,
           req.params.id,
           p.status,
@@ -598,29 +700,61 @@ export function registerWorkspaceRoutes(app) {
     res.json({ ok: true });
   });
 
-  // ================= INBOX CRUD =================
+  // ================= INBOX CRUD & META LIVE SYNC =================
+  app.post('/api/inbox/sync', requireAuth, can('content'), async (req, res) => {
+    try {
+      const requestedBiz = String(req.body?.businessId || '').trim();
+      const targetBiz = requestedBiz ? businessFor(req.ws, requestedBiz) : req.ws.businessIds?.[0] || '';
+      const summary = await syncMetaInbox(req.ws.ownerId, { businessId: targetBiz });
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      console.error('Inbox sync error:', err);
+      res.status(500).json({ error: 'Failed to sync Meta inbox' });
+    }
+  });
+
   app.post('/api/inbox', requireAuth, can('content'), async (req, res) => {
-    const { platform = 'instagram', type = 'comment', senderName = 'Customer', senderHandle = '@user', message = '', sentiment = 'neutral', businessId = '' } = req.body || {};
+    const { platform = 'instagram', type = 'comment', senderName = 'Customer', senderHandle = '@user', message = '', sentiment = 'neutral', category = 'general', businessId = '' } = req.body || {};
     const id = newId('inb_');
     const now = new Date().toISOString();
     await pool.query(
-      `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, sender_name, sender_handle, message, sentiment, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)`,
-      [id, req.ws.ownerId, businessFor(req.ws, businessId), VALID_PLATFORMS.includes(platform) ? platform : 'instagram', oneOf(type, INBOX_TYPES, 'comment'), String(senderName).slice(0, 100), String(senderHandle).slice(0, 80), sealText(String(message).slice(0, 2000)), oneOf(sentiment, INBOX_SENTIMENTS, 'neutral'), now]
+      `INSERT INTO inbox_items (id, owner_id, business_id, platform, type, source_type, sender_name, sender_handle, message, sentiment, category, status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, 'unread', ?)`,
+      [
+        id,
+        req.ws.ownerId,
+        businessFor(req.ws, businessId),
+        VALID_PLATFORMS.includes(platform) ? platform : 'instagram',
+        oneOf(type, INBOX_TYPES, 'comment'),
+        String(senderName).slice(0, 100),
+        String(senderHandle).slice(0, 80),
+        sealText(String(message).slice(0, 2000)),
+        oneOf(sentiment, INBOX_SENTIMENTS, 'neutral'),
+        oneOf(category, INBOX_CATEGORIES, 'general'),
+        now,
+      ]
     );
     res.status(201).json({ id });
   });
 
-  // A reply is only "sent" when the automation that delivered the message gave us a replyUrl and accepted it.
+  // A reply is "sent" when delivered via Meta Graph API (live comments/DMs) or an accepted webhook replyUrl.
   // Otherwise the text is kept as a note and the app says so.
   app.patch('/api/inbox/:id', requireAuth, can('content'), async (req, res) => {
-    const { replyText } = req.body || {};
+    const { replyText, assignedTo, category } = req.body || {};
     const status = oneOf(req.body?.status, INBOX_STATUSES, '');
     const mine = scope(req.ws);
     const [rows] = await pool.query(`SELECT * FROM inbox_items WHERE id = ? AND ${mine} LIMIT 1`, [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Message not found' });
     const item = rows[0];
     if (!mayUsePlatforms(req.ws, [item.platform])) return platformDenied(res);
+
+    if (assignedTo !== undefined) {
+      await pool.query('UPDATE inbox_items SET assigned_to = ? WHERE id = ?', [String(assignedTo || '').trim().slice(0, 120), item.id]);
+    }
+    if (category !== undefined) {
+      const nextCat = oneOf(category, INBOX_CATEGORIES, '');
+      if (nextCat) await pool.query('UPDATE inbox_items SET category = ? WHERE id = ?', [nextCat, item.id]);
+    }
 
     if (replyText === undefined) {
       if (status) await pool.query('UPDATE inbox_items SET status = ? WHERE id = ?', [status, item.id]);
@@ -629,7 +763,10 @@ export function registerWorkspaceRoutes(app) {
     const reply = String(replyText).trim().slice(0, 2000);
     if (!reply) return res.status(400).json({ error: 'Reply text is required' });
     let replyStatus = 'saved';
-    if (item.reply_url) {
+    if (item.source_type === 'meta_comment' || item.source_type === 'meta_dm') {
+      const metaRes = await replyToMetaInboxItem(item, reply);
+      replyStatus = metaRes.ok ? 'sent' : 'failed';
+    } else if (item.reply_url) {
       try {
         const accepted = await postWebhook(item.reply_url, {
           event: 'novel_social.inbox.reply',

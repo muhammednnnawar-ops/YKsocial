@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Download, FileText, RefreshCw } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
+import { exportAnalyticsCsv, openBrandedPdfReport } from '../lib/clientReport';
 import {
   PLATFORMS,
+  type Business,
   type Language,
   type SocialAccount,
   type SocialPost,
@@ -12,9 +14,15 @@ import { PlatformBadge } from './PlatformBadge';
 interface AnalyticsViewProps {
   t: TranslationBundle;
   lang: Language;
+  activeBusiness?: Business | null;
   accounts: SocialAccount[];
   posts: SocialPost[];
   onSync?: () => Promise<void>;
+  onBuildReportSummary?: (payload: {
+    rangeLabel: string;
+    metrics: { impressions: number; engagements: number; engagementRate: number; publishedCount: number; followers: number };
+    topPosts: { title: string; engagements: number }[];
+  }) => Promise<{ summary: string; recommendations: string[] } | null>;
 }
 
 function fmtCompact(n: number): string {
@@ -25,17 +33,43 @@ function fmtCompact(n: number): string {
 
 const HEATMAP_HOURS = [9, 12, 15, 18, 20, 22];
 
+type DateRangeKey = '7d' | '30d' | '90d' | 'all';
+
 export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   t,
   lang,
+  activeBusiness,
   accounts,
   posts,
   onSync,
+  onBuildReportSummary,
 }) => {
+  const isAr = lang === 'ar';
   const [syncing, setSyncing] = useState(false);
+  const [buildingPdf, setBuildingPdf] = useState(false);
+  const [range, setRange] = useState<DateRangeKey>('30d');
+
+  const filteredPosts = useMemo(() => {
+    if (range === 'all') return posts;
+    const days = range === '7d' ? 7 : range === '30d' ? 30 : 90;
+    const cutoff = Date.now() - days * 24 * 3600_000;
+    return posts.filter((p) => {
+      const iso = p.publishedAt || p.scheduledAt || p.createdAt;
+      if (!iso) return true;
+      return new Date(iso).getTime() >= cutoff;
+    });
+  }, [posts, range]);
+
+  const rangeLabel = {
+    '7d': isAr ? 'آخر 7 أيام' : 'Last 7 Days',
+    '30d': isAr ? 'آخر 30 يوم' : 'Last 30 Days',
+    '90d': isAr ? 'آخر 90 يوم' : 'Last 90 Days',
+    all: isAr ? 'كل الفترات' : 'All Time',
+  }[range];
+
   const lastSync = posts.reduce((latest, p) => ((p.metrics?.syncedAt || '') > latest ? p.metrics.syncedAt! : latest), '');
-  const totalImpressions = posts.reduce((acc, p) => acc + (p.metrics?.impressions || 0), 0);
-  const totalInteractions = posts.reduce(
+  const totalImpressions = filteredPosts.reduce((acc, p) => acc + (p.metrics?.impressions || 0), 0);
+  const totalInteractions = filteredPosts.reduce(
     (acc, p) =>
       acc +
       (p.metrics?.likes || 0) +
@@ -43,7 +77,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       (p.metrics?.shares || 0),
     0
   );
-  const totalClicks = posts.reduce((acc, p) => acc + (p.metrics?.clicks || 0), 0);
+  const totalClicks = filteredPosts.reduce((acc, p) => acc + (p.metrics?.clicks || 0), 0);
   const avgEng =
     totalImpressions > 0
       ? (totalInteractions / totalImpressions) * 100
@@ -66,7 +100,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     return { key, label, value: 0 };
   });
 
-  for (const post of posts) {
+  for (const post of filteredPosts) {
     const iso = post.publishedAt || post.scheduledAt || post.createdAt;
     if (!iso) continue;
     const dayKey = iso.slice(0, 10);
@@ -100,7 +134,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
   // Build real heatmap from actual posts' timestamps
   const heatmapMatrix: number[][] = Array.from({ length: 7 }, () => Array(HEATMAP_HOURS.length).fill(0));
-  for (const post of posts) {
+  for (const post of filteredPosts) {
     const iso = post.publishedAt || post.scheduledAt || post.createdAt;
     if (!iso) continue;
     const dt = new Date(iso);
@@ -124,30 +158,45 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   }
   const heatmapMax = Math.max(...heatmapMatrix.flat(), 0);
 
-  const topPosts = [...posts]
+  const topPosts = [...filteredPosts]
     .sort((a, b) => (b.metrics?.impressions || 0) - (a.metrics?.impressions || 0))
     .slice(0, 5);
 
-  const exportCsv = () => {
-    const header = ['Title', 'Status', 'Platforms', 'Impressions', 'Likes', 'Comments', 'Shares', 'Clicks'];
-    const rows = posts.map((p) => [
-      `"${(p.title || '').replace(/"/g, '""')}"`,
-      p.status,
-      `"${p.platforms.join(';')}"`,
-      p.metrics?.impressions || 0,
-      p.metrics?.likes || 0,
-      p.metrics?.comments || 0,
-      p.metrics?.shares || 0,
-      p.metrics?.clicks || 0,
-    ]);
-    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `novel-social-analytics-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportCsv = () => exportAnalyticsCsv(filteredPosts, activeBusiness?.name || 'Novel Social');
+
+  const handleExportPdf = async () => {
+    setBuildingPdf(true);
+    try {
+      const totalFollowers = accounts.reduce((acc, a) => acc + (a.followersCount || 0), 0);
+      const publishedCount = filteredPosts.filter((p) => p.status === 'published' || p.status === 'partial').length;
+      const aiRes = onBuildReportSummary
+        ? await onBuildReportSummary({
+            rangeLabel,
+            metrics: {
+              impressions: totalImpressions,
+              engagements: totalInteractions,
+              engagementRate: Number(avgEng.toFixed(2)),
+              publishedCount,
+              followers: totalFollowers,
+            },
+            topPosts: topPosts.slice(0, 3).map((p) => ({
+              title: p.title,
+              engagements: (p.metrics?.likes || 0) + (p.metrics?.comments || 0) + (p.metrics?.shares || 0),
+            })),
+          })
+        : null;
+      openBrandedPdfReport({
+        lang,
+        business: activeBusiness || null,
+        accounts,
+        posts: filteredPosts,
+        rangeLabel,
+        aiSummary: aiRes?.summary,
+        recommendations: aiRes?.recommendations,
+      });
+    } finally {
+      setBuildingPdf(false);
+    }
   };
 
   const dayLabels = lang === 'ar'
@@ -161,11 +210,23 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           <h1 className="page-title">{t.analytics.title}</h1>
           <p className="page-subtitle">{t.analytics.subtitle}</p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <select
+            className="select"
+            style={{ width: 140 }}
+            value={range}
+            onChange={(e) => setRange(e.target.value as DateRangeKey)}
+            aria-label={isAr ? 'فترة التقرير' : 'Date range'}
+          >
+            <option value="7d">{isAr ? 'آخر 7 أيام' : 'Last 7 Days'}</option>
+            <option value="30d">{isAr ? 'آخر 30 يوم' : 'Last 30 Days'}</option>
+            <option value="90d">{isAr ? 'آخر 90 يوم' : 'Last 90 Days'}</option>
+            <option value="all">{isAr ? 'كل الفترات' : 'All Time'}</option>
+          </select>
           {onSync ? (
             <button
               id="analytics-sync-btn"
-              className="btn btn-primary"
+              className="btn btn-secondary"
               disabled={syncing}
               onClick={async () => {
                 setSyncing(true);
@@ -175,6 +236,17 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               <RefreshCw size={15} /> {syncing ? '...' : lang === 'ar' ? 'تحديث الأرقام' : 'Refresh numbers'}
             </button>
           ) : null}
+          <button
+            id="analytics-export-pdf-btn"
+            className="btn btn-primary"
+            disabled={buildingPdf}
+            onClick={handleExportPdf}
+          >
+            <FileText size={15} />{' '}
+            {buildingPdf
+              ? isAr ? 'جاري التجهيز...' : 'Preparing...'
+              : isAr ? 'تقرير PDF للعميل' : 'Client PDF Report'}
+          </button>
           <button id="analytics-export-csv-btn" className="btn btn-secondary" onClick={exportCsv}>
             <Download size={15} /> {t.actions.exportCsv}
           </button>
