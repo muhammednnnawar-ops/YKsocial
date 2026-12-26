@@ -393,12 +393,12 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     background: 'var(--bg-canvas)',
                     border: '1px solid var(--border-hairline)',
                     fontSize: 14.5,
-                    lineHeight: 1.65,
+                    lineHeight: 'var(--lh-text)',
                   }}
                 >
                   {activeItem.message}
                   <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
-                    {new Date(activeItem.createdAt).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US')}
+                    {new Date(activeItem.createdAt).toLocaleString(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US')}
                   </div>
                 </div>
 
@@ -409,7 +409,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                       borderRadius: 12,
                       background: activeItem.replyStatus === 'sent' ? 'var(--emerald-soft)' : 'var(--amber-soft)',
                       fontSize: 14,
-                      lineHeight: 1.6,
+                      lineHeight: 'var(--lh-text)',
                       alignSelf: 'flex-end',
                       maxWidth: '88%',
                     }}
@@ -479,7 +479,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                   </button>
                 </div>
                 {!activeItem.canReply ? (
-                  <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.6, color: 'var(--text-muted)' }}>
+                  <p style={{ margin: 0, fontSize: 12.5, lineHeight: 'var(--lh-text)', color: 'var(--text-muted)' }}>
                     {isAr
                       ? 'الرسالة دي وصلت من غير رابط للرد، فالرد هيتحفظ هنا بس. ابعته للعميل من المنصة نفسها.'
                       : 'This message came without a reply address, so the reply is only saved here. Send it to the customer on the platform itself.'}

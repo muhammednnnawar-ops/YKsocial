@@ -93,7 +93,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     const d = new Date(today);
     d.setDate(today.getDate() - (6 - i));
     const key = d.toISOString().slice(0, 10);
-    const label = new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', {
+    const label = new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US', {
       day: 'numeric',
       month: 'short',
     }).format(d);
@@ -254,12 +254,12 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       </div>
 
       {onSync ? (
-        <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+        <p style={{ margin: 0, fontSize: 13, lineHeight: 'var(--lh-text)', color: 'var(--text-secondary)' }}>
           {lang === 'ar'
             ? 'الأرقام من فيسبوك وإنستجرام، للمنشورات اللي اتنشرت من هنا في آخر 30 يوم، وبتتحدث كل 6 ساعات. باقي المنصات لسه مش مدعومة.'
             : 'Numbers come from Facebook and Instagram, for posts published from here in the last 30 days, and refresh every 6 hours. Other platforms are not supported yet.'}{' '}
           {lastSync
-            ? `${lang === 'ar' ? 'آخر تحديث:' : 'Last update:'} ${new Date(lastSync).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US')}`
+            ? `${lang === 'ar' ? 'آخر تحديث:' : 'Last update:'} ${new Date(lastSync).toLocaleString(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US')}`
             : lang === 'ar' ? 'لسه مفيش أرقام اتجابت.' : 'No numbers have been fetched yet.'}
         </p>
       ) : null}
@@ -291,7 +291,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             <h2 className="card-title">{t.analytics.growthTrend}</h2>
             {trendDeltaPct !== null ? (
               <span className={`status-pill ${trendDeltaPct >= 0 ? 'status-published' : 'status-failed'}`}>
-                {trendDeltaPct >= 0 ? `+${trendDeltaPct}%` : `${trendDeltaPct}%`}
+                <bdi dir="ltr">{trendDeltaPct >= 0 ? `+${trendDeltaPct}%` : `${trendDeltaPct}%`}</bdi>
               </span>
             ) : (
               <span className="status-pill status-draft">
@@ -343,8 +343,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           ) : (
             <p style={{ margin: '24px 0', fontSize: 13.5, color: 'var(--text-muted)', textAlign: 'center' }}>
               {lang === 'ar'
-                ? 'لا توجد منشورات في آخر 7 أيام بعد — سيظهر الرسم البياني الفعلي تلقائياً فور نشر أو جدولة المحتوى.'
-                : 'No posts in the last 7 days yet — real trend data will appear automatically as you publish.'}
+                ? 'لا توجد منشورات في آخر 7 أيام بعد. سيظهر الرسم البياني الفعلي تلقائياً فور نشر أو جدولة المحتوى.'
+                : 'No posts in the last 7 days yet. Real trend data will appear automatically as you publish.'}
             </p>
           )}
         </section>

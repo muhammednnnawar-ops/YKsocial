@@ -1,25 +1,8 @@
 import React from 'react';
-import {
-  ArrowLeft,
-  ArrowRight,
-  BarChart3,
-  Building2,
-  CalendarClock,
-  CheckCircle2,
-  Download,
-  Globe,
-  Inbox,
-  Layers,
-  LogIn,
-  Moon,
-  ShieldCheck,
-  Smartphone,
-  Sparkles,
-  Sun,
-  UserPlus,
-} from 'lucide-react';
-import { PLATFORM_LIST, type Language, type ThemeMode } from '../types/social';
-import { PlatformBadge } from './PlatformBadge';
+import { ArrowLeft, ArrowRight, Download, Globe, Moon, Send, Sun } from 'lucide-react';
+import { PLATFORM_LIST, type Language, type PlatformId, type ThemeMode } from '../types/social';
+import { Logo, LogoMark } from './Logo';
+import { PlatformIcon } from './PlatformBadge';
 
 interface LandingPageProps {
   lang: Language;
@@ -34,6 +17,9 @@ interface LandingPageProps {
 const APK_DOWNLOAD_URL =
   'https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk';
 
+/** Which days of the sample week have a post, and where it goes. */
+const WEEK: (PlatformId[] | null)[] = [['instagram'], null, ['facebook', 'x'], ['tiktok'], null, ['youtube', 'linkedin'], ['instagram']];
+
 export const LandingPage: React.FC<LandingPageProps> = ({
   lang,
   theme,
@@ -44,345 +30,216 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onTryPreview,
 }) => {
   const isAr = lang === 'ar';
-  const ArrowIcon = isAr ? ArrowLeft : ArrowRight;
+  const tr = (ar: string, en: string) => (isAr ? ar : en);
+  const Arrow = isAr ? ArrowLeft : ArrowRight;
+  const days = isAr ? ['س', 'ح', 'ن', 'ث', 'ر', 'خ', 'ج'] : ['S', 'S', 'M', 'T', 'W', 'T', 'F'];
 
-  const features = [
+  const more = [
     {
-      icon: <Building2 size={20} />,
-      title: isAr ? 'إدارة عدة بيزنس مستقلة' : 'Multi-Business Workspaces',
-      desc: isAr
-        ? 'افصل قنوات ومنشورات ورسائل كل براند أو عميل في مساحة مستقلة، وبدّل بينهم بضغطة واحدة.'
-        : 'Keep every brand or client isolated with its own channels, calendar, inbox, and media library.',
+      title: tr('كل بيزنس لوحده', 'Every business on its own'),
+      desc: tr(
+        'قنوات ومنشورات ورسايل كل براند منفصلة، وبتبدّل بينهم بضغطة.',
+        'Channels, posts and messages stay separate for each brand, one click apart.'
+      ),
     },
     {
-      icon: <Sparkles size={20} />,
-      title: isAr ? 'كتابة محتوى بالذكاء الاصطناعي' : 'AI Content & Reply Studio',
-      desc: isAr
-        ? 'ولّد كابشن وهاشتاجات وردود ذكية لكل منصة بالعربي أو الإنجليزي عبر Gemini AI.'
-        : 'Draft platform-tuned captions, hashtags, and smart inbox replies in Arabic or English.',
+      title: tr('فريقك معاك', 'Your team is in'),
+      desc: tr(
+        'واحد يكتب وواحد يوافق، والعميل يراجع من رابط من غير حساب.',
+        'One person writes, another approves, and clients review from a link without an account.'
+      ),
     },
     {
-      icon: <CalendarClock size={20} />,
-      title: isAr ? 'جدولة ونشر تلقائي 24/7' : 'Automated 24/7 Scheduling',
-      desc: isAr
-        ? 'خطّط محتوى الشهر بالكامل على التقويم، والسيرفر ينشر تلقائياً في الموعد المحدد.'
-        : 'Plan weeks ahead on a visual calendar while our background scheduler publishes on time.',
+      title: tr('أرقام تفهمها', 'Numbers that make sense'),
+      desc: tr(
+        'إيه اللي نجح، وإمتى تنشر، وتقرير PDF جاهز للعميل.',
+        'What worked, when to post, and a PDF report ready for the client.'
+      ),
     },
     {
-      icon: <Inbox size={20} />,
-      title: isAr ? 'صندوق رسائل وتعليقات موحّد' : 'Unified Social Inbox',
-      desc: isAr
-        ? 'تابع كل الرسائل والتعليقات من المنصات الـ 7 في شاشة واحدة مع اقتراح ردود فورية.'
-        : 'Respond to DMs and comments across all 7 networks from a single focused workspace.',
-    },
-    {
-      icon: <BarChart3 size={20} />,
-      title: isAr ? 'تحليلات وأفضل أوقات النشر' : 'Performance & Timing Analytics',
-      desc: isAr
-        ? 'راقب التفاعل ونمو المتابعين ومعدل النشر لكل بيزنس ولكل منصة بوضوح تام.'
-        : 'Track engagement, reach, follower growth, and top publishing windows across brands.',
-    },
-    {
-      icon: <ShieldCheck size={20} />,
-      title: isAr ? 'ربط رسمي آمن OAuth & Webhooks' : 'Secure OAuth 2.0 & Webhooks',
-      desc: isAr
-        ? 'ربط مشفّر بـ AES-256-GCM مع دعم Make و Zapier و n8n للتحكم الكامل في النشر.'
-        : 'Encrypted OAuth 2.0 token storage plus native HTTPS webhooks for Make, Zapier, and n8n.',
+      title: tr('حساباتك في أمان', 'Your accounts stay safe'),
+      desc: tr(
+        'ربط رسمي من غير ما تدينا باسوردك، والمفاتيح متخزنة مشفّرة.',
+        'Official sign-in, so we never see your passwords, and access keys are stored encrypted.'
+      ),
     },
   ];
 
   return (
-    <div className="landing-page">
-      {/* Sticky Navigation */}
-      <header className="landing-nav">
-        <div className="landing-container landing-nav-inner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div className="brand-mark">
-              N
-              <span className="brand-mark-dot" />
-            </div>
-            <div>
-              <div className="brand-title">Novel Social</div>
-              <div className="brand-sub">
-                {isAr ? 'من شركة Novel للحلول المتكاملة' : 'by Novel Integrated Solutions'}
-              </div>
-            </div>
-          </div>
-
-          <nav className="landing-nav-links" aria-label="Landing navigation">
-            <a href="#platforms">{isAr ? 'المنصات' : 'Platforms'}</a>
-            <a href="#features">{isAr ? 'المميزات' : 'Features'}</a>
-            <a href="#mobile-app">{isAr ? 'تطبيق الأندرويد' : 'Android App'}</a>
+    <div className="landing">
+      <div className="landing-top on-indigo">
+        <header className="wrap landing-nav">
+          <Logo size={38} />
+          <nav aria-label={tr('أقسام الصفحة', 'Page sections')}>
+            <a href="#features">{tr('المميزات', 'Features')}</a>
+            <a href="#mobile-app">{tr('تطبيق الأندرويد', 'Android app')}</a>
             <a href="https://novelallin.com" target="_blank" rel="noopener noreferrer">
-              {isAr ? 'عن Novel' : 'About Novel'}
+              {tr('عن Novel', 'About Novel')}
             </a>
           </nav>
-
           <div className="landing-nav-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={onToggleLang}
-              aria-label="Switch language"
-            >
-              <Globe size={14} />
-              <span>{isAr ? 'EN' : 'عربي'}</span>
+            <button type="button" className="icon-btn" onClick={onToggleLang} aria-label={tr('English', 'العربية')}>
+              <Globe size={17} />
             </button>
             <button
               type="button"
               className="icon-btn"
               onClick={onToggleTheme}
-              aria-label="Toggle theme"
+              aria-label={theme === 'light' ? tr('الوضع الداكن', 'Dark mode') : tr('الوضع الفاتح', 'Light mode')}
             >
-              {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+              {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
             </button>
-            <button
-              id="landing-signin-btn"
-              type="button"
-              className="btn btn-secondary btn-sm landing-hide-xs"
-              onClick={onOpenSignIn}
-            >
-              <LogIn size={14} />
-              <span>{isAr ? 'تسجيل الدخول' : 'Sign In'}</span>
-            </button>
-            <button
-              id="landing-signup-btn"
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={onOpenSignUp}
-            >
-              <UserPlus size={14} />
-              <span>{isAr ? 'حساب جديد' : 'Get Started'}</span>
+            <button id="landing-signin-btn" type="button" className="btn btn-subtle btn-sm" onClick={onOpenSignIn}>
+              {tr('تسجيل الدخول', 'Sign in')}
             </button>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Hero Section */}
-      <section className="landing-hero">
-        <div className="landing-container landing-hero-grid">
-          <div className="landing-hero-copy">
-            <h1 className="landing-h1">
-              {isAr
-                ? 'فكرة واحدة. سبع منصات تتنفّس معها — حضور رقمي له اتجاه واضح.'
-                : 'One idea. Seven channels breathing together — digital presence with clear direction.'}
-            </h1>
-            <p className="landing-lead">
-              {isAr
-                ? 'منصة Novel Social تجمع الاستراتيجية، المحتوى، الجدولة، والردود لكل بيزنس تديره في مكان واحد — عبر فيسبوك، إنستجرام، سناب شات، تيك توك، X، لينكدإن، ويوتيوب على الويب والأندرويد.'
-                : 'Novel Social brings strategy, content, scheduling, and unified inbox replies for every brand you run into one focused workspace — across Facebook, Instagram, Snapchat, TikTok, X, LinkedIn, and YouTube.'}
+        <section className="wrap landing-hero">
+          <div className="landing-copy">
+            <h1>{tr('فكرة واحدة. سبع منصات تتنفّس معها.', 'One idea. Seven channels breathing with it.')}</h1>
+            <p>
+              {tr(
+                'اكتب مرة، وانشر وجدول ورد على عملائك في كل منصاتك من مكان واحد، على الويب والأندرويد.',
+                'Write once, then publish, schedule and answer your customers on every platform from one place, on the web and Android.'
+              )}
             </p>
-
-            <div className="landing-hero-ctas">
-              <button
-                id="hero-signup-btn"
-                type="button"
-                className="btn btn-primary landing-cta-lg"
-                onClick={onOpenSignUp}
-              >
-                <span>{isAr ? 'ابدأ مع Novel Social' : 'Start with Novel Social'}</span>
-                <ArrowIcon size={17} />
+            <div className="landing-ctas">
+              <button id="hero-signup-btn" type="button" className="btn btn-emerald btn-lg" onClick={onOpenSignUp}>
+                {tr('ابدأ دلوقتي', 'Get started')}
+                <Arrow size={18} className="arrow" />
               </button>
-              <button
-                id="hero-signin-btn"
-                type="button"
-                className="btn btn-secondary landing-cta-lg"
-                onClick={onOpenSignIn}
-              >
-                <LogIn size={16} />
-                <span>{isAr ? 'تسجيل الدخول' : 'Sign In'}</span>
+              <button id="hero-signin-btn" type="button" className="btn btn-subtle btn-lg" onClick={onOpenSignIn}>
+                {tr('عندي حساب', 'I have an account')}
               </button>
             </div>
-
-            <div className="landing-trust-row">
-              <span>
-                <CheckCircle2 size={15} /> {isAr ? '7 منصات رئيسية' : '7 Major Networks'}
-              </span>
-              <span>
-                <CheckCircle2 size={15} /> {isAr ? 'إدارة عدة أنشطة تجارية' : 'Multi-Business Workspaces'}
-              </span>
-              <button type="button" className="text-link-btn" onClick={onTryPreview}>
-                {isAr ? 'أو جرّب المعاينة السريعة' : 'Or try live preview'}
-              </button>
-            </div>
+            <button id="landing-preview-btn" type="button" className="landing-peek" onClick={onTryPreview}>
+              {tr('أو اتفرج عليه من جوه من غير تسجيل', 'Or look inside without signing up')}
+            </button>
           </div>
 
-          {/* Editorial Product Preview Card */}
-          <div className="landing-preview-card" aria-hidden="true">
-            <div className="landing-preview-topbar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span className="landing-biz-dot" />
-                <strong style={{ fontSize: 13.5 }}>
-                  {isAr ? 'Novel Studio — 7 قنوات في خطة واحدة' : 'Novel Studio — 7 Channels in One Plan'}
-                </strong>
-              </div>
-              <span className="status-pill status-connected">
-                {isAr ? 'نَفَس · نبض' : 'Live Sync'}
+          <div className="orbit" role="img" aria-label={PLATFORM_LIST.map((p) => (isAr ? p.nameAr : p.nameEn)).join(', ')}>
+            <span className="orbit-ring" />
+            <LogoMark className="orbit-mark" />
+            {PLATFORM_LIST.map((p, i) => (
+              <span
+                key={p.id}
+                className="orbit-seat"
+                style={{ '--a': `${(360 / PLATFORM_LIST.length) * i - 90}deg` } as React.CSSProperties}
+              >
+                <span className="orbit-tile">
+                  <PlatformIcon platform={p.id} size={28} />
+                </span>
               </span>
-            </div>
+            ))}
+          </div>
+        </section>
+      </div>
 
-            <div className="landing-preview-kpis">
-              <div className="landing-mini-kpi">
-                <span className="landing-mini-label">{isAr ? 'المنصات المدعومة' : 'Networks'}</span>
-                <strong className="tabular">7</strong>
-              </div>
-              <div className="landing-mini-kpi">
-                <span className="landing-mini-label">{isAr ? 'نشر وجدولة' : 'Scheduling'}</span>
-                <strong className="tabular">24/7</strong>
-              </div>
-              <div className="landing-mini-kpi">
-                <span className="landing-mini-label">{isAr ? 'تعدد الأنشطة' : 'Brands'}</span>
-                <strong className="tabular">∞</strong>
-              </div>
-            </div>
-
-            <div className="landing-preview-platforms">
-              {PLATFORM_LIST.map((p) => (
-                <PlatformBadge key={p.id} platform={p.id} lang={lang} />
-              ))}
-            </div>
-
-            <div className="landing-preview-post">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>
-                  {isAr ? 'تفاصيل متصلة بهوية واحدة' : 'Connected Details, One Brand Voice'}
-                </span>
-                <span className="status-pill status-scheduled">
-                  {isAr ? 'مجدول تلقائياً' : 'Auto-Scheduled'}
-                </span>
-              </div>
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-                {isAr
-                  ? 'هويتك تظهر بنفس الروح في كل منشور وتعليق وحملة — مع ربط رسمي آمن وتحليلات فعلية لكل بيزنس.'
-                  : 'Your brand voice stays consistent across every post, reply, and campaign — with official OAuth and real analytics.'}
+      <section id="features" className="wrap landing-section">
+        <h2>{tr('من الفكرة لحد الرد على العميل', 'From the idea to the customer reply')}</h2>
+        <div className="story">
+          <article className="story-card story-write">
+            <div>
+              <h3>{tr('اكتب مرة واحدة', 'Write once')}</h3>
+              <p>
+                {tr(
+                  'الذكاء الاصطناعي يساعدك في النص، وكل منصة تاخد النسخة اللي تناسبها.',
+                  'AI helps with the words, and every platform gets the version that suits it.'
+                )}
               </p>
             </div>
-          </div>
-        </div>
-      </section>
+            <div className="mock" aria-hidden="true">
+              <p className="mock-text">
+                {tr('قهوة الصيف وصلت. أول كوباية علينا.', 'Summer coffee is here. The first cup is on us.')}
+                <span className="caret" />
+              </p>
+              <div className="mock-row">
+                {(['instagram', 'facebook', 'x', 'linkedin'] as const).map((id) => (
+                  <span key={id} className="mock-dot">
+                    <PlatformIcon platform={id} size={16} />
+                  </span>
+                ))}
+                <span className="mock-send">
+                  <Send size={15} />
+                </span>
+              </div>
+            </div>
+          </article>
 
-      {/* Platforms Strip */}
-      <section id="platforms" className="landing-section landing-section-alt">
-        <div className="landing-container">
-          <div className="landing-section-head">
-            <h2>{isAr ? 'اربط كل قنوات السوشيال ميديا الخاصة بك' : 'Connect all 7 social networks'}</h2>
-            <p>
-              {isAr
-                ? 'دعم كامل للربط الرسمي عبر OAuth 2.0 بالإضافة إلى Webhooks المباشرة للنشر التلقائي.'
-                : 'Official OAuth 2.0 connectors plus direct HTTPS webhooks for automated publishing.'}
-            </p>
-          </div>
-          <div className="landing-platforms-grid">
-            {PLATFORM_LIST.map((p) => (
-              <div key={p.id} className="card card-pad landing-platform-tile">
-                <PlatformBadge platform={p.id} lang={lang} />
-                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 8 }}>
-                  {isAr
-                    ? 'نشر، جدولة، متابعة رسائل، وتحليلات'
-                    : 'Publish, schedule, inbox & analytics'}
+          <article className="story-card story-plan">
+            <div>
+              <h3>{tr('جدول الأسبوع كله', 'Plan the whole week')}</h3>
+              <p>{tr('حط منشوراتك على التقويم، وهي تتنشر في ميعادها لوحدها.', 'Put posts on the calendar and they go out on time by themselves.')}</p>
+            </div>
+            <div className="week" aria-hidden="true">
+              {WEEK.map((ids, i) => (
+                <div key={i} className={ids ? 'week-day has-post' : 'week-day'}>
+                  <span>{days[i]}</span>
+                  {(ids || []).map((id) => (
+                    <PlatformIcon key={id} platform={id} size={15} />
+                  ))}
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          </article>
+
+          <article className="story-card story-reply">
+            <div>
+              <h3>{tr('رد من مكان واحد', 'Reply from one place')}</h3>
+              <p>{tr('تعليقات ورسايل كل المنصات قدامك، ومعاها ردود مقترحة.', 'Comments and messages from every platform, with suggested replies.')}</p>
+            </div>
+            <div className="chat" aria-hidden="true">
+              <span className="chat-in">
+                <PlatformIcon platform="instagram" size={15} />
+                {tr('العرض شغال النهاردة؟', 'Is the offer on today?')}
+              </span>
+              <span className="chat-out">{tr('أيوه، ومستنيينك', 'Yes, see you soon')}</span>
+            </div>
+          </article>
         </div>
+
+        <dl className="more">
+          {more.map((item) => (
+            <div key={item.title}>
+              <dt>{item.title}</dt>
+              <dd>{item.desc}</dd>
+            </div>
+          ))}
+        </dl>
       </section>
 
-      {/* Features Grid */}
-      <section id="features" className="landing-section">
-        <div className="landing-container">
-          <div className="landing-section-head">
-            <h2>{isAr ? 'أنظمة تربط العمل، وأدوات تختصر خطواته' : 'Systems that connect work, tools that save steps'}</h2>
+      <section id="mobile-app" className="landing-app">
+        <div className="wrap">
+          <div>
+            <h2>{tr('شغلك في جيبك', 'Your work in your pocket')}</h2>
             <p>
-              {isAr
-                ? 'مصمّم لفرق التسويق وأصحاب المشاريع المتعددة بنفس فلسفة Novel: نطاق واضح، تفاصيل متصلة، وتشغيل سلس.'
-                : 'Built with Novel’s integrated philosophy for marketing teams and multi-brand founders across web and mobile.'}
+              {tr(
+                'تطبيق الأندرويد فيه كل حاجة، ومتزامن مع الموقع لحظة بلحظة.',
+                'The Android app has everything, in sync with the website.'
+              )}
             </p>
+            <a href={APK_DOWNLOAD_URL} target="_blank" rel="noopener noreferrer" className="btn btn-primary btn-lg">
+              <Download size={18} />
+              {tr('حمّل التطبيق (APK)', 'Download the app (APK)')}
+            </a>
           </div>
-          <div className="grid-3">
-            {features.map((f, idx) => (
-              <article key={idx} className="card card-pad landing-feature-card">
-                <div className="landing-feature-icon">{f.icon}</div>
-                <h3 style={{ margin: '12px 0 6px', fontSize: 16 }}>{f.title}</h3>
-                <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-                  {f.desc}
-                </p>
-              </article>
-            ))}
+          <div className="phone" aria-hidden="true">
+            <LogoMark />
           </div>
         </div>
       </section>
 
-      {/* Mobile App Download CTA */}
-      <section id="mobile-app" className="landing-section landing-section-alt">
-        <div className="landing-container">
-          <div className="card card-pad landing-mobile-banner">
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, flex: 1, minWidth: 240 }}>
-              <div className="landing-feature-icon" style={{ background: 'var(--emerald-soft)', color: 'var(--emerald)' }}>
-                <Smartphone size={22} />
-              </div>
-              <div>
-                <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>
-                  {isAr ? 'تطبيق Novel Social للأندرويد جاهز للتحميل' : 'Novel Social Android App Ready to Install'}
-                </h2>
-                <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-                  {isAr
-                    ? 'حمّل ملف الـ APK مباشرة وتابع كل بيزنس وقنواتك من الموبايل مع مزامنة فورية مع الموقع.'
-                    : 'Download the native Android APK directly and manage every business on the go with real-time sync.'}
-                </p>
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-              <a
-                href={APK_DOWNLOAD_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-primary"
-                style={{ textDecoration: 'none' }}
-              >
-                <Download size={16} />
-                <span>{isAr ? 'تحميل تطبيق Android (APK)' : 'Download Android APK'}</span>
-              </a>
-              <button type="button" className="btn btn-secondary" onClick={onOpenSignUp}>
-                <Layers size={16} />
-                <span>{isAr ? 'افتح نسخة الويب' : 'Start on Web'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Footer */}
-      <footer className="landing-footer">
-        <div className="landing-container landing-footer-inner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <div className="brand-mark" style={{ width: 30, height: 30, fontSize: 13 }}>
-              N
-              <span className="brand-mark-dot" />
-            </div>
-            <span style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
-              © {new Date().getFullYear()} Novel Social —{' '}
-              {isAr ? 'أحد حلول شركة Novel' : 'A product of Novel'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
-            <a
-              href="https://novelallin.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-link-btn"
-            >
+      <footer className="landing-foot on-indigo">
+        <div className="wrap">
+          <Logo size={34} tagline={tr('من شركة Novel', 'by Novel')} />
+          <nav aria-label={tr('روابط', 'Links')}>
+            <a href="https://novelallin.com" target="_blank" rel="noopener noreferrer">
               novelallin.com
             </a>
-            <a href="mailto:hello@novelallin.com" className="text-link-btn">
-              hello@novelallin.com
-            </a>
-            <button type="button" className="text-link-btn" onClick={onOpenSignIn}>
-              {isAr ? 'تسجيل الدخول' : 'Sign In'}
-            </button>
-            <button type="button" className="text-link-btn" onClick={onOpenSignUp}>
-              {isAr ? 'إنشاء حساب' : 'Sign Up'}
-            </button>
-          </div>
+            <a href="mailto:contact@novelallin.com">contact@novelallin.com</a>
+          </nav>
+          <span dir="ltr">© {new Date().getFullYear()} Novel</span>
         </div>
       </footer>
     </div>

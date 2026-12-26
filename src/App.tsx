@@ -32,6 +32,7 @@ import { ClientReviewPage } from './components/ClientReviewPage';
 import { ComposerView } from './components/ComposerView';
 import { InboxView } from './components/InboxView';
 import { LandingPage } from './components/LandingPage';
+import { Logo, Splash } from './components/Logo';
 import { MediaLibraryView } from './components/MediaLibraryView';
 import { OverviewView } from './components/OverviewView';
 import { TeamView } from './components/TeamView';
@@ -51,7 +52,7 @@ import {
   WORKSPACE_DENIED_EVENT,
 } from './lib/api';
 import { clearComposerDraft, storeComposerDraft } from './lib/composerDraft';
-import { mayDuplicate, publishErrorText, summarizePublish, type AiReason, type PublishResponse } from './lib/publishing';
+import { hasUpcomingDate, mayDuplicate, publishErrorText, summarizePublish, type AiReason, type PublishResponse } from './lib/publishing';
 import {
   closeInAppBrowser,
   downloadAndInstallUpdate,
@@ -265,7 +266,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#111317' : '#F6F3ED');
+    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#10141f' : '#eef1f7');
     syncNativeStatusBar(theme);
     savePreference('theme', theme);
   }, [theme]);
@@ -872,8 +873,8 @@ export const App: React.FC = () => {
     navigate('composer');
     pushToast(
       lang === 'ar'
-        ? 'تم نسخ المنشور إلى الاستوديو — عدّله وانشره أو جدوِله الآن'
-        : 'Post copied to Composer — edit and publish or schedule'
+        ? 'تم نسخ المنشور إلى الاستوديو، عدّله وانشره أو جدوِله الآن'
+        : 'Post copied to Composer. Edit and publish or schedule'
     );
   };
 
@@ -984,6 +985,13 @@ export const App: React.FC = () => {
 
   const handleApprovePost = async (post: SocialPost) => {
     if (!ensureSignedIn() || post.id.startsWith('preview-')) return;
+    if (!hasUpcomingDate(post)) {
+      // Approving now would publish at once, or never: the approver picks the date first
+      setEditingPost(post);
+      setSection('composer');
+      pushToast(lang === 'ar' ? 'حدد ميعاد النشر الأول، وبعدين وافق' : 'Set a publish date first, then approve');
+      return;
+    }
     if (!(await attempt(() => apiRequest(`/api/posts/${post.id}`, { method: 'PATCH', body: { status: 'scheduled' } })))) return;
     await refreshWorkspace();
     pushToast(lang === 'ar' ? 'تمت الموافقة وجدولة المنشور' : 'Post approved & scheduled');
@@ -1105,7 +1113,7 @@ export const App: React.FC = () => {
       const parts = [
         res.imported > 0
           ? ar ? `تم سحب ${res.imported} تعليق/رسالة جديدة من Meta!` : `Imported ${res.imported} new comment(s)/DM(s) from Meta!`
-          : ar ? `تم فحص ${res.channelsScanned} قناة — لا توجد تعليقات جديدة حالياً.` : `Scanned ${res.channelsScanned} channel(s) — no new comments right now.`,
+          : ar ? `تم فحص ${res.channelsScanned} قناة، لا توجد تعليقات جديدة حالياً.` : `Scanned ${res.channelsScanned} channel(s), no new comments right now.`,
       ];
       if (res.dmPermissionMissing) {
         parts.push(ar ? 'الرسائل الخاصة تحتاج صلاحية pages_messaging في تطبيق Meta' : 'DMs require pages_messaging permission on Meta');
@@ -1233,8 +1241,8 @@ export const App: React.FC = () => {
       if (!res.nextSlotIso) {
         pushToast(
           lang === 'ar'
-            ? 'لم يتم العثور على خانة فاضية — اضبط مواعيد الـ Queue من التقويم'
-            : 'No open queue slot found — configure queue slots in Calendar'
+            ? 'لم يتم العثور على خانة فاضية. اضبط مواعيد الـ Queue من التقويم'
+            : 'No open queue slot found. Configure queue slots in Calendar'
         );
       }
       return res.nextSlotIso || null;
@@ -1431,8 +1439,8 @@ export const App: React.FC = () => {
       await refreshWorkspace();
       pushToast(
         lang === 'ar'
-          ? `تم فحص الجدولة — نُشر ${res.publishedCount} منشور مستحق`
-          : `Scheduler ran — published ${res.publishedCount} due posts`
+          ? `تم فحص الجدولة، نُشر ${res.publishedCount} منشور مستحق`
+          : `Scheduler ran, published ${res.publishedCount} due posts`
       );
     } catch (err) {
       pushToast(publishErrorText(err, lang, 'Scheduler error'));
@@ -1546,7 +1554,7 @@ export const App: React.FC = () => {
 
   const allNavItems: { id: NavSection; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'overview', label: t.nav.overview, icon: <LayoutDashboard size={18} /> },
-    { id: 'businesses', label: t.nav.businesses, icon: <Building2 size={18} />, badge: allBusinesses.length || undefined },
+    { id: 'businesses', label: t.nav.businesses, icon: <Building2 size={18} />, },
     { id: 'composer', label: t.nav.composer, icon: <PenSquare size={18} /> },
     { id: 'calendar', label: t.nav.calendar, icon: <CalendarDays size={18} /> },
     { id: 'inbox', label: t.nav.inbox, icon: <Inbox size={18} />, badge: unreadCount || undefined },
@@ -1658,14 +1666,7 @@ export const App: React.FC = () => {
   const renderSidebarNav = () => (
     <>
       <div className="sidebar-brand">
-        <div className="brand-mark">
-          N
-          <span className="brand-mark-dot" />
-        </div>
-        <div>
-          <div className="brand-title">Novel Social</div>
-          <div className="brand-sub">{t.brandSubtitle}</div>
-        </div>
+        <Logo tagline={t.brandSubtitle} />
       </div>
 
       {renderWorkspaceSwitcher()}
@@ -1695,16 +1696,15 @@ export const App: React.FC = () => {
       </nav>
 
       <div className="sidebar-footer">
-        <div className="runtime-pill" style={{ justifyContent: 'space-between' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        {runtime === 'android' ? (
+          <div className="runtime-pill">
             <span className="runtime-dot" />
             <span>
-              {runtime === 'android'
-                ? `${t.banners.androidReady}${installedVersion ? ` v${installedVersion.versionName}` : ''}`
-                : t.banners.webMode}
+              {t.banners.androidReady}
+              {installedVersion ? ` v${installedVersion.versionName}` : ''}
             </span>
-          </span>
-        </div>
+          </div>
+        ) : null}
         {runtime === 'android' ? (
           <button
             type="button"
@@ -1866,7 +1866,7 @@ export const App: React.FC = () => {
             <p
               style={{
                 fontSize: 13.5,
-                lineHeight: 1.65,
+                lineHeight: 'var(--lh-text)',
                 color: 'var(--text-secondary)',
                 background: 'var(--bg-subtle)',
                 padding: '10px 12px',
@@ -1882,7 +1882,7 @@ export const App: React.FC = () => {
             <div
               style={{
                 fontSize: 12.5,
-                lineHeight: 1.6,
+                lineHeight: 'var(--lh-text)',
                 color: 'var(--amber)',
                 background: 'rgba(217, 119, 6, 0.1)',
                 border: '1px solid rgba(217, 119, 6, 0.25)',
@@ -1915,7 +1915,7 @@ export const App: React.FC = () => {
                 style={{
                   height: 8,
                   borderRadius: 99,
-                  background: 'var(--border)',
+                  background: 'var(--bg-subtle)',
                   overflow: 'hidden',
                 }}
               >
@@ -1923,7 +1923,7 @@ export const App: React.FC = () => {
                   style={{
                     height: '100%',
                     width: `${Math.max(4, updateProgress)}%`,
-                    background: 'var(--accent)',
+                    background: 'var(--accent-fill)',
                     transition: 'width 180ms ease',
                   }}
                 />
@@ -1984,7 +1984,7 @@ export const App: React.FC = () => {
         <div className="card card-pad" style={{ maxWidth: 440, textAlign: 'center', display: 'grid', gap: 14, justifyItems: 'center' }}>
           <Wrench size={34} style={{ color: 'var(--accent)' }} aria-hidden="true" />
           <h1 style={{ margin: 0, fontSize: 21 }}>{lang === 'ar' ? 'التطبيق في صيانة' : 'Under maintenance'}</h1>
-          <p style={{ margin: 0, fontSize: 14.5, lineHeight: 1.7, color: 'var(--text-secondary)' }}>
+          <p style={{ margin: 0, fontSize: 14.5, lineHeight: 'var(--lh-text)', color: 'var(--text-secondary)' }}>
             {lang === 'ar'
               ? 'راجعين بعد شوية. شغلك محفوظ، والمنشورات المجدولة هتتنشر أول ما الصيانة تخلص.'
               : 'Back soon. Your work is safe, and scheduled posts go out as soon as maintenance ends.'}
@@ -1999,6 +1999,8 @@ export const App: React.FC = () => {
       </main>
     );
   }
+
+  if (!authReady) return <Splash label={lang === 'ar' ? 'جاري التحميل' : 'Loading'} />;
 
   // Unauthenticated Landing Page (Web) or Native Auth Screen (Android)
   if (authReady && !user && !previewMode) {
@@ -2089,7 +2091,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">{renderSidebarNav()}</aside>
+      <aside className="sidebar on-indigo">{renderSidebarNav()}</aside>
 
       <div className="main-area">
         <header className="topbar">
@@ -2107,10 +2109,10 @@ export const App: React.FC = () => {
           </div>
 
           <div className="topbar-actions">
-            {may('content') && section !== 'composer' ? (
+            {may('content') && section !== 'composer' && section !== 'overview' ? (
               <button
                 id="topbar-new-post-btn"
-                className="btn btn-primary btn-sm topbar-quick-post"
+                className="btn btn-emerald btn-sm topbar-quick-post"
                 onClick={() => navigate('composer')}
               >
                 <PenSquare size={14} />
@@ -2184,19 +2186,12 @@ export const App: React.FC = () => {
           {!user && authReady ? (
             <div className="banner banner-accent">
               <div style={{ flex: 1, minWidth: 200 }}>
-                <strong style={{ display: 'block', fontSize: 14, marginBottom: 3 }}>
-                  {t.banners.previewTitle}
-                </strong>
-                <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                  {t.banners.previewDesc}
-                </span>
+                <strong style={{ fontSize: 14 }}>{t.banners.previewTitle}</strong>{' '}
+                <span style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>{t.banners.previewDesc}</span>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn btn-primary btn-sm" onClick={() => setAuthModalMode('signup')}>
                   {lang === 'ar' ? 'إنشاء حساب' : 'Sign Up'}
-                </button>
-                <button className="btn btn-secondary btn-sm" onClick={() => setAuthModalMode('signin')}>
-                  <LogIn size={14} /> {t.actions.signIn}
                 </button>
               </div>
             </div>
@@ -2232,6 +2227,7 @@ export const App: React.FC = () => {
               posts={posts}
               inbox={inbox}
               logs={activityLogs}
+              userName={user?.displayName}
               onNavigate={navigate}
               onApprovePost={handleApprovePost}
               mayEdit={may('content')}
@@ -2430,63 +2426,56 @@ export const App: React.FC = () => {
           className={`mobile-tab ${section === 'overview' ? 'active' : ''}`}
           onClick={() => navigate('overview')}
         >
-          <LayoutDashboard size={20} />
+          <LayoutDashboard size={21} />
           <span>{t.nav.overview}</span>
         </button>
-        {may('content') ? (
-          <button
-            className={`mobile-tab ${section === 'composer' ? 'active' : ''}`}
-            onClick={() => navigate('composer')}
-          >
-            <PenSquare size={20} />
-            <span>{t.nav.composer}</span>
-          </button>
-        ) : null}
-        {may('channels') ? (
-          <button
-            className={`mobile-tab ${section === 'channels' ? 'active' : ''}`}
-            onClick={() => navigate('channels')}
-          >
-            <Link2 size={20} />
-            <span>{t.nav.channels}</span>
-          </button>
-        ) : null}
         <button
           className={`mobile-tab ${section === 'inbox' ? 'active' : ''}`}
           onClick={() => navigate('inbox')}
         >
           <span style={{ position: 'relative', display: 'inline-flex' }}>
-            <Inbox size={20} />
+            <Inbox size={21} />
             {unreadCount > 0 ? <span className="mobile-tab-dot" /> : null}
           </span>
           <span>{t.nav.inbox}</span>
         </button>
+        {may('content') ? (
+          <button className="mobile-tab mobile-tab-create" onClick={() => navigate('composer')}>
+            <span className="mobile-create-icon">
+              <PenSquare size={22} />
+            </span>
+            <span>{t.actions.newPost}</span>
+          </button>
+        ) : null}
+        <button
+          className={`mobile-tab ${section === 'calendar' ? 'active' : ''}`}
+          onClick={() => navigate('calendar')}
+        >
+          <CalendarDays size={21} />
+          <span>{t.nav.calendar}</span>
+        </button>
         <button
           className={`mobile-tab ${
-            ['businesses', 'calendar', 'analytics', 'media', 'team', 'admin'].includes(section)
-              ? 'active'
-              : ''
+            ['businesses', 'analytics', 'media', 'channels', 'team', 'admin'].includes(section) ? 'active' : ''
           }`}
           onClick={() => setMobileDrawerOpen(true)}
         >
-          <Menu size={20} />
+          <Menu size={21} />
           <span>{lang === 'ar' ? 'المزيد' : 'More'}</span>
         </button>
       </nav>
 
       {mobileDrawerOpen ? (
         <div className="mobile-drawer-backdrop" onClick={() => setMobileDrawerOpen(false)}>
-          <div className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '10px 12px 0' }}>
-              <button
-                className="icon-btn"
-                onClick={() => setMobileDrawerOpen(false)}
-                aria-label="Close menu"
-              >
-                <X size={18} />
-              </button>
-            </div>
+          <div className="mobile-drawer on-indigo" onClick={(e) => e.stopPropagation()}>
             {renderSidebarNav()}
+            <button
+              className="icon-btn drawer-close"
+              onClick={() => setMobileDrawerOpen(false)}
+              aria-label="Close menu"
+            >
+              <X size={18} />
+            </button>
           </div>
         </div>
       ) : null}

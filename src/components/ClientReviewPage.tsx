@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { getApiBaseUrl } from '../lib/capacitorBridge';
 import type { Language, PlatformId, PlatformOverride, PostFormat, ThemeMode } from '../types/social';
+import { LogoMark } from './Logo';
 import { PlatformBadge } from './PlatformBadge';
 
 interface ReviewPost {
@@ -29,6 +30,7 @@ interface ReviewPost {
   campaign?: string;
   firstComment?: string;
   approvalNote?: string;
+  clientApproved?: boolean;
   platformOverrides?: Partial<Record<PlatformId, PlatformOverride>>;
 }
 
@@ -131,7 +133,7 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
           ? {
               ...prev,
               posts: prev.posts.map((p) =>
-                p.id === postId ? { ...p, status: json.status, approvalNote: json.approvalNote } : p
+                p.id === postId ? { ...p, status: json.status, approvalNote: json.approvalNote, clientApproved: json.clientApproved } : p
               ),
             }
           : prev
@@ -140,8 +142,8 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
       setFeedbackBanner(
         decision === 'approve'
           ? isAr
-            ? 'تمت الموافقة على المنشور وجدولته بنجاح!'
-            : 'Post approved and scheduled!'
+            ? json.status === 'scheduled' ? 'تمت الموافقة على المنشور وجدولته بنجاح!' : 'موافقتك وصلت. الفريق هيحدد ميعاد النشر.'
+            : json.status === 'scheduled' ? 'Post approved and scheduled!' : 'Your approval is recorded. The team will set the publish date.'
           : isAr
             ? 'تم إرسال طلب التعديل لفريق المحتوى بنجاح.'
             : 'Change request sent to the content team.'
@@ -173,22 +175,26 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 10,
-              background: brandColor,
-              color: '#fff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontWeight: 800,
-              fontSize: 16,
-            }}
-          >
-            {(bundle?.business?.name || 'N').slice(0, 1).toUpperCase()}
-          </div>
+          {bundle?.business?.name ? (
+            <div
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 10,
+                background: brandColor,
+                color: '#fff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 800,
+                fontSize: 16,
+              }}
+            >
+              {bundle.business.name.slice(0, 1).toUpperCase()}
+            </div>
+          ) : (
+            <LogoMark size={36} />
+          )}
           <div>
             <div style={{ fontWeight: 800, fontSize: 15 }}>
               {bundle?.business?.name || 'Novel Social'}
@@ -245,7 +251,7 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
                   className="input"
                   value={clientName}
                   onChange={(e) => setClientName(e.target.value)}
-                  placeholder={isAr ? 'مثال: أ. محمد — مدير التسويق' : 'e.g. Sarah — Marketing Lead'}
+                  placeholder={isAr ? 'مثال: أ. محمد، مدير التسويق' : 'e.g. Sarah, Marketing Lead'}
                 />
               </div>
             </div>
@@ -276,13 +282,15 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
                           <span className={`status-pill status-${post.status}`}>
                             {isApproved
                               ? isAr ? 'معتمد ومجدول' : 'Approved & Scheduled'
+                              : post.status === 'pending_approval' && post.clientApproved
+                                ? isAr ? 'وافقت عليه، مستني ميعاد' : 'Approved, waiting for a date'
                               : post.status === 'pending_approval'
                                 ? isAr ? 'بانتظار موافقتك' : 'Awaiting Approval'
                                 : isAr ? 'مسودة / قيد التعديل' : 'Draft / Revisions'}
                           </span>
                           {post.scheduledAt ? (
                             <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <Calendar size={12} /> {new Date(post.scheduledAt).toLocaleString(isAr ? 'ar-EG' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' })}
+                              <Calendar size={12} /> {new Date(post.scheduledAt).toLocaleString(isAr ? 'ar-EG-u-nu-latn' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' })}
                             </span>
                           ) : null}
                         </div>
@@ -322,7 +330,7 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
                           </div>
                         ) : null}
 
-                        <div style={{ fontSize: 13.5, lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
+                        <div style={{ fontSize: 13.5, lineHeight: 'var(--lh-text)', whiteSpace: 'pre-wrap' }}>
                           {post.content}
                         </div>
 
@@ -346,7 +354,7 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
                         ) : null}
                       </div>
 
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 10, borderTop: '1px solid var(--border-hairline)' }}>
+                      {post.status !== 'draft' ? <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 10, borderTop: '1px solid var(--border-hairline)' }}>
                         <input
                           className="input"
                           style={{ fontSize: 12.5, padding: '8px 10px' }}
@@ -374,7 +382,7 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
                             <Edit3 size={14} /> {isAr ? 'طلب تعديل' : 'Request Edits'}
                           </button>
                         </div>
-                      </div>
+                      </div> : null}
                     </article>
                   );
                 })}
@@ -382,7 +390,7 @@ export const ClientReviewPage: React.FC<ClientReviewPageProps> = ({
             )}
 
             <footer style={{ textAlign: 'center', fontSize: 12, color: 'var(--text-muted)', marginTop: 12 }}>
-              Powered by <strong>Novel Social</strong> — {isAr ? 'حضور رقمي له اتجاه واضح' : 'Digital presence with clear direction'}
+              Powered by <strong>Novel Social</strong> | {isAr ? 'حضور رقمي له اتجاه واضح' : 'Digital presence with clear direction'}
             </footer>
           </>
         ) : null}

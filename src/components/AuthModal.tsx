@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Logo } from './Logo';
 import { Eye, EyeOff, Globe, Lock, Mail, Moon, Sun, User as UserIcon, X } from 'lucide-react';
 import { ApiError, apiRequest, confirmEmail, loginAccount, mapAuthError, registerAccount, startSocialLogin } from '../lib/api';
 import { isNativeAndroid, openInAppAuth } from '../lib/capacitorBridge';
@@ -126,18 +127,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onClick={(e) => e.stopPropagation()}
     >
       <div className="auth-card-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div className="brand-mark">
-            N
-            <span className="brand-mark-dot" />
-          </div>
-          <div>
-            <div className="brand-title">Novel Social</div>
-            <div className="brand-sub">
-              {isAr ? 'من Novel • حضور رقمي له اتجاه واضح' : 'by Novel • Digital Presence with Direction'}
-            </div>
-          </div>
-        </div>
+        <Logo size={40} tagline={isAr ? 'من شركة Novel' : 'by Novel'} />
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {standalone && onToggleLang ? (
@@ -163,7 +153,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <h2 style={{ margin: '0 0 4px', fontSize: 18 }}>
             {mode === 'reset' ? (isAr ? 'اختار كلمة مرور جديدة' : 'Choose a new password') : isAr ? 'نسيت كلمة المرور؟' : 'Forgot your password?'}
           </h2>
-          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 'var(--lh-text)', color: 'var(--text-secondary)' }}>
             {mode === 'reset'
               ? isAr ? 'بعد الحفظ هتسجّل دخول بيها على كل أجهزتك.' : 'After saving, sign in with it on all your devices.'
               : isAr ? 'اكتب بريدك وهنبعتلك رابط تختار بيه كلمة مرور جديدة.' : 'Enter your email and we will send you a link to choose a new one.'}
@@ -174,7 +164,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       {mode === 'verify' ? (
         <div style={{ marginBottom: 14 }}>
           <h2 style={{ margin: '0 0 4px', fontSize: 18 }}>{isAr ? 'أكّد بريدك' : 'Confirm your email'}</h2>
-          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+          <p style={{ margin: 0, fontSize: 13.5, lineHeight: 'var(--lh-text)', color: 'var(--text-secondary)' }}>
             {isAr
               ? 'اكتب كلمة المرور اللي اخترتها وقت التسجيل. لو مش إنت اللي سجلت، اقفل الصفحة دي.'
               : 'Enter the password you chose when signing up. If you did not sign up, close this page.'}
@@ -230,7 +220,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 autoComplete="name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder={isAr ? 'مثال: محمد نوار' : 'e.g. Muhammed Nawar'}
+                placeholder={isAr ? 'مثال: سارة أحمد' : 'e.g. Sara Ahmed'}
               />
             </div>
           </label>

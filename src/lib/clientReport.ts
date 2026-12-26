@@ -82,15 +82,15 @@ export function openBrandedPdfReport(params: {
     })
     .slice(0, 8);
 
-  const reportDate = new Date().toLocaleDateString(isAr ? 'ar-EG' : 'en-US', { dateStyle: 'long' });
+  const reportDate = new Date().toLocaleDateString(isAr ? 'ar-EG-u-nu-latn' : 'en-US', { dateStyle: 'long' });
 
   const html = `<!DOCTYPE html>
 <html lang="${lang}" dir="${isAr ? 'rtl' : 'ltr'}">
 <head>
   <meta charset="UTF-8" />
-  <title>${esc(brandName)} — ${isAr ? 'تقرير أداء السوشيال ميديا' : 'Social Media Performance Report'}</title>
+  <title>${esc(brandName)} | ${isAr ? 'تقرير أداء السوشيال ميديا' : 'Social Media Performance Report'}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Zain:wght@400;700;800&family=Onest:wght@400;600;700;800&display=swap" rel="stylesheet" />
   <style>
     * { box-sizing: border-box; }
     body {
@@ -98,7 +98,7 @@ export function openBrandedPdfReport(params: {
       padding: 28px;
       background: #ffffff;
       color: #111318;
-      font-family: ${isAr ? "'IBM Plex Sans Arabic', sans-serif" : "'Plus Jakarta Sans', sans-serif"};
+      font-family: ${isAr ? "'Zain', sans-serif" : "'Onest', sans-serif"};
       line-height: 1.6;
     }
     .header {

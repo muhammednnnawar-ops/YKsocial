@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Building2,
   Calendar,
   Check,
+  ChevronDown,
   Clock,
   Grid,
   Hash,
@@ -35,7 +35,8 @@ import {
   type SocialPost,
 } from '../types/social';
 import { clearComposerDraft, loadComposerDraft, storeComposerDraft } from '../lib/composerDraft';
-import { buildCaption, canDeliver, parseHashtags, templateNotice, type AiReason } from '../lib/publishing';
+import { buildCaption, canDeliver, isUpcoming, parseHashtags, templateNotice, type AiReason } from '../lib/publishing';
+import { ApprovalNote } from './ApprovalNote';
 import { PlatformBadge, PlatformIcon } from './PlatformBadge';
 
 interface ComposerViewProps {
@@ -133,6 +134,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
   );
   const [hashtagsText, setHashtagsText] = useState(draft.hashtagsText ?? DEFAULT_HASHTAGS);
   const [campaign, setCampaign] = useState(draft.campaign || '');
+  const [moreOpen, setMoreOpen] = useState(Boolean(campaign));
   const [firstComment, setFirstComment] = useState(draft.firstComment || '');
   const [mediaUrl, setMediaUrl] = useState(draft.mediaUrl || '');
   const [mediaUrls, setMediaUrls] = useState<string[]>(draft.mediaUrls || (draft.mediaUrl ? [draft.mediaUrl] : []));
@@ -431,6 +433,13 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
       return;
     }
 
+    if (targetStatus === 'scheduled' && !overrideScheduledAt && !isUpcoming(scheduleInput)) {
+      setValidationError(
+        lang === 'ar' ? 'اختار ميعاد نشر لسه ما جاش.' : 'Choose a publish date that has not passed yet.'
+      );
+      return;
+    }
+
     const finalMediaUrls =
       postFormat === 'carousel' || mediaType === 'carousel'
         ? mediaUrls.filter(Boolean)
@@ -517,6 +526,12 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
 
   const activeAccount = accounts.find((a) => a.id === chosenFor(previewPlatform)[0]) || accounts.find((a) => a.platform === previewPlatform);
 
+  // With several channels on a platform the picker below shows which of them can be used
+  const notReady = selectedPlatforms.filter((pid) => {
+    const channels = accounts.filter((a) => a.platform === pid);
+    return channels.length < 2 && !channels.some(canDeliver);
+  });
+
   const targetChannelNames = selectedPlatforms.flatMap((pid) => {
     const picked = chosenFor(pid);
     if (picked.length) {
@@ -552,52 +567,24 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         ) : null}
       </div>
 
-      {/* Brand Guard Banner */}
+      {/* Brand Guard: which business and pages this goes to */}
       {activeBusiness ? (
-        <div
-          className="card"
-          style={{
-            padding: '10px 14px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            flexWrap: 'wrap',
-            borderInlineStart: `4px solid ${activeBusiness.brandColor || 'var(--accent)'}`,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <span
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 8,
-                background: activeBusiness.brandColor || 'var(--accent)',
-                color: '#fff',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <Building2 size={14} />
+        <div className="welcome-row" style={{ alignItems: 'center', fontSize: 14 }}>
+          <span className="biz-switcher-dot" style={{ background: activeBusiness.brandColor || 'var(--accent)' }} />
+          <span>
+            {isAr ? 'بتنشر باسم' : 'Posting as'} <strong>{activeBusiness.name}</strong>
+          </span>
+          {targetChannelNames.length ? (
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {isAr ? 'على ' : 'on '}
+              {targetChannelNames.join(isAr ? '، ' : ', ')}
             </span>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 700 }}>
-                {lang === 'ar' ? `أنت تنشر باسم النشاط: ${activeBusiness.name}` : `Publishing for Business: ${activeBusiness.name}`}
-              </div>
-              {activeBusiness.brandVoice ? (
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  {lang === 'ar' ? 'نبرة البراند:' : 'Brand voice:'} {activeBusiness.brandVoice}
-                </div>
-              ) : null}
-            </div>
-          </div>
-          {targetChannelNames.length > 0 ? (
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              {lang === 'ar' ? 'القنوات المستهدفة: ' : 'Target pages: '}
-              <strong style={{ color: 'var(--text-primary)' }}>{targetChannelNames.join('، ')}</strong>
-            </div>
+          ) : null}
+          {activeBusiness.brandVoice ? (
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {isAr ? 'بنبرة: ' : 'Voice: '}
+              {activeBusiness.brandVoice}
+            </span>
           ) : null}
         </div>
       ) : null}
@@ -606,14 +593,13 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
         {/* Left: Composer Controls */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {/* AI Copy Studio Card */}
-          <section className="card card-pad" style={{ background: 'var(--bg-surface)' }}>
-            <div className="card-header" style={{ marginBottom: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Sparkles size={17} style={{ color: 'var(--accent)' }} />
-                <h2 className="card-title">{t.composer.aiStudio}</h2>
-              </div>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <details id="composer-ai-fold" className="fold card">
+            <summary>
+              <Sparkles size={17} style={{ color: 'var(--accent)' }} />
+              {t.composer.aiStudio}
+              <ChevronDown size={16} className="chevron" />
+            </summary>
+            <div className="fold-body">
               <input
                 id="ai-topic-input"
                 className="input"
@@ -663,7 +649,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 </p>
               ) : null}
             </div>
-          </section>
+          </details>
 
           {/* Main Post Editor */}
           <section className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -682,7 +668,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                     >
                       <PlatformIcon platform={pl.id} size={14} />
                       <span>{lang === 'ar' ? pl.nameAr : pl.nameEn}</span>
-                      {active ? <Check size={12} /> : null}
+                      {active ? <Check size={12} className="tick" /> : null}
                     </button>
                   );
                 })}
@@ -707,35 +693,38 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                             onClick={() => toggleChannel(pid, acc.id)}
                           >
                             <span>{acc.displayName}</span>
-                            {picked ? <Check size={12} /> : null}
+                            {picked ? <Check size={12} className="tick" /> : null}
                           </button>
                         );
                       })}
                     </div>
                   );
                 }
-                if (channels.some(canDeliver)) return null;
-                return (
-                  <div key={pid} style={{ fontSize: 12.5, color: 'var(--amber)', marginTop: 6 }}>
-                    {PLATFORMS[pid].shortLabel}:{' '}
-                    {channels.length
-                      ? lang === 'ar' ? 'القناة مش جاهزة للنشر، راجعها في صفحة القنوات' : 'the channel is not ready to publish. Check the Channels page'
-                      : lang === 'ar' ? 'مفيش قناة مربوطة، المنشور مش هيتنشر هنا' : 'no channel is linked, so the post will not be published here'}
-                  </div>
-                );
+                return null;
               })}
+              {[
+                { ids: notReady.filter((pid) => accounts.some((a) => a.platform === pid)), ar: 'القناة مش جاهزة للنشر، راجعها في صفحة القنوات.', en: 'the channel is not ready. Check the Channels page.' },
+                { ids: notReady.filter((pid) => !accounts.some((a) => a.platform === pid)), ar: 'مفيش قناة مربوطة، المنشور مش هيتنشر هناك.', en: 'no channel is linked, so the post will not go there.' },
+              ].map((group) =>
+                group.ids.length ? (
+                  <div key={group.en} style={{ fontSize: 13.5, color: 'var(--amber)', marginTop: 4 }}>
+                    {group.ids.map((pid) => (isAr ? PLATFORMS[pid].nameAr : PLATFORMS[pid].nameEn)).join(isAr ? '، ' : ', ')}:{' '}
+                    {isAr ? group.ar : group.en}
+                  </div>
+                ) : null
+              )}
             </div>
 
             {/* Post Format Selector */}
             <div className="field">
-              <span className="field-label">{isAr ? 'نوع المنشور (Format)' : 'Post Format'}</span>
+              <span className="field-label">{isAr ? 'نوعه' : 'Format'}</span>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {(
                   [
-                    { id: 'post', ar: 'منشور عادي', en: 'Post' },
-                    { id: 'carousel', ar: 'ألبوم صور (Carousel)', en: 'Carousel' },
+                    { id: 'post', ar: 'منشور', en: 'Post' },
+                    { id: 'carousel', ar: 'ألبوم صور', en: 'Carousel' },
                     { id: 'reel', ar: 'ريلز / فيديو', en: 'Reel / Video' },
-                    { id: 'story', ar: 'ستوري (Story)', en: 'Story' },
+                    { id: 'story', ar: 'ستوري', en: 'Story' },
                   ] as const
                 ).map((fmt) => (
                   <button
@@ -756,7 +745,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               </div>
             </div>
 
-            <div className="grid-2">
+            <div>
               <label className="field">
                 <span className="field-label">{t.composer.postTitle}</span>
                 <input
@@ -766,17 +755,6 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder={t.composer.postTitlePlaceholder}
                   maxLength={160}
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">{t.composer.campaign}</span>
-                <input
-                  id="composer-campaign-input"
-                  className="input"
-                  value={campaign}
-                  onChange={(e) => setCampaign(e.target.value)}
-                  placeholder={t.composer.campaignPlaceholder}
-                  maxLength={100}
                 />
               </label>
             </div>
@@ -796,7 +774,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                     <Link2 size={12} /> {isAr ? 'تتبع روابط UTM' : 'UTM Link Builder'}
                   </button>
                   <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    {(captionTab === 'default' ? content : platformOverrides[captionTab]?.content || '').length} chars
+                    {(captionTab === 'default' ? content : platformOverrides[captionTab]?.content || '').length} {isAr ? 'حرف' : 'characters'}
                   </span>
                 </div>
               </div>
@@ -971,10 +949,11 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   const limit = PLATFORMS[pid].charLimit;
                   const len = captionFor(pid).length;
                   const exceeded = len > limit;
+                  if (len < limit * 0.8) return null;
                   return (
                     <span
                       key={pid}
-                      className={`status-pill ${exceeded ? 'status-failed' : 'status-connected'}`}
+                      className={`status-pill ${exceeded ? 'status-failed' : 'status-scheduled'}`}
                     >
                       {PLATFORMS[pid].shortLabel}: {len}/{limit}
                     </span>
@@ -983,7 +962,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               </div>
             ) : null}
 
-            <div className="grid-2">
+            <div>
               <label className="field">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <span className="field-label">{t.composer.hashtags}</span>
@@ -1003,17 +982,6 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   className="input"
                   value={hashtagsText}
                   onChange={(e) => setHashtagsText(e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">{t.composer.firstComment}</span>
-                <input
-                  id="composer-first-comment-input"
-                  className="input"
-                  value={firstComment}
-                  onChange={(e) => setFirstComment(e.target.value)}
-                  placeholder={t.composer.firstCommentPlaceholder}
-                  maxLength={1000}
                 />
               </label>
             </div>
@@ -1127,7 +1095,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                       if (next === 'carousel') setPostFormat('carousel');
                     }}
                   >
-                    <option value="none">—</option>
+                    <option value="none">{isAr ? 'من غير' : 'None'}</option>
                     <option value="image">{t.media.image}</option>
                     <option value="video">{t.media.video}</option>
                     <option value="carousel">Carousel</option>
@@ -1216,7 +1184,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                     className="btn btn-subtle btn-sm"
                     onClick={() => applyPresetOffset(72)}
                   >
-                    <Clock size={13} /> +3d
+                    <Clock size={13} /> {isAr ? 'بعد 3 أيام' : 'In 3 days'}
                   </button>
                 </div>
               </div>
@@ -1256,6 +1224,39 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               ) : null}
             </div>
 
+            <details className="fold" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+              <summary>
+                {isAr ? 'خيارات إضافية: أول تعليق واسم الحملة' : 'More options: first comment and campaign'}
+                <ChevronDown size={16} className="chevron" />
+              </summary>
+              <div className="fold-body">
+                <label className="field">
+                  <span className="field-label">{t.composer.firstComment}</span>
+                  <input
+                    id="composer-first-comment-input"
+                    className="input"
+                    value={firstComment}
+                    onChange={(e) => setFirstComment(e.target.value)}
+                    placeholder={t.composer.firstCommentPlaceholder}
+                    maxLength={1000}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">{t.composer.campaign}</span>
+                  <input
+                    id="composer-campaign-input"
+                    className="input"
+                    value={campaign}
+                    onChange={(e) => setCampaign(e.target.value)}
+                    placeholder={t.composer.campaignPlaceholder}
+                    maxLength={100}
+                  />
+                </label>
+              </div>
+            </details>
+
+            {editingPost ? <ApprovalNote post={editingPost} lang={lang} /> : null}
+
             {validationError ? (
               <div role="alert" className="banner banner-warning">
                 <strong style={{ fontSize: 13.5 }}>{validationError}</strong>
@@ -1263,15 +1264,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
             ) : null}
 
             {/* Action Bar */}
-            <div
-              style={{
-                display: 'flex',
-                gap: 8,
-                flexWrap: 'wrap',
-                paddingTop: 12,
-                borderTop: '1px solid var(--border-hairline)',
-              }}
-            >
+            <div className="action-bar">
               {mayPublish ? (<>
               <button
                 id="composer-publish-now-btn"
@@ -1286,12 +1279,11 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               <button
                 id="composer-schedule-btn"
                 className="btn btn-emerald"
-                disabled={saving || awaitingApproval}
-                title={awaitingApproval ? (lang === 'ar' ? 'المنشور بانتظار الموافقة' : 'This post is waiting for approval') : undefined}
+                disabled={saving}
                 onClick={() => handleSubmit('scheduled', false)}
               >
                 <Calendar size={15} />
-                {t.actions.schedulePost}
+                {awaitingApproval ? t.actions.approve : t.actions.schedulePost}
               </button>
               {onGetNextQueueSlot ? (
                 <button
@@ -1303,13 +1295,13 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   onClick={handleAddToQueue}
                 >
                   <Layers size={15} />
-                  {isAr ? 'أضف للـ Queue' : 'Add to Queue'}
+                  {isAr ? 'أقرب ميعاد فاضي' : 'Next free slot'}
                 </button>
               ) : null}
               </>) : null}
               <button
                 id="composer-approval-btn"
-                className="btn btn-secondary"
+                className="btn btn-quiet"
                 disabled={saving}
                 onClick={() => handleSubmit('pending_approval', false)}
               >
@@ -1318,7 +1310,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
               </button>
               <button
                 id="composer-draft-btn"
-                className="btn btn-subtle"
+                className="btn btn-quiet"
                 disabled={saving}
                 onClick={() => handleSubmit('draft', false)}
               >
@@ -1406,7 +1398,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                         />
                       ) : tile.label ? (
-                        <span style={{ fontSize: 10.5, padding: 6, textAlign: 'center', color: 'var(--text-secondary)', lineHeight: 1.3 }}>
+                        <span style={{ fontSize: 10.5, padding: 6, textAlign: 'center', color: 'var(--text-secondary)', lineHeight: 'var(--lh-text)' }}>
                           {tile.label.slice(0, 28)}
                         </span>
                       ) : null}
@@ -1416,7 +1408,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                             position: 'absolute',
                             bottom: 4,
                             insetInlineStart: 4,
-                            background: 'var(--accent)',
+                            background: 'var(--accent-fill)',
                             color: '#fff',
                             fontSize: 9.5,
                             fontWeight: 700,
@@ -1447,7 +1439,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   ));
                 })()}
               </div>
-              <p style={{ margin: '10px 0 0', fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              <p style={{ margin: '10px 0 0', fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 'var(--lh-text)' }}>
                 {isAr
                   ? 'أول مربع يوضح كيف سيظهر منشورك الجديد بجانب منشورات إنستجرام السابقة والمجدولة.'
                   : 'The first square previews how your new post fits alongside your recent and scheduled Instagram grid.'}
@@ -1532,7 +1524,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                             color: '#fff',
                           }}
                         >
-                          <Images size={11} /> 1 / {mediaUrls.length}
+                          <Images size={11} /> <bdi dir="ltr">1 / {mediaUrls.length}</bdi>
                         </span>
                       ) : null}
                       {mediaType === 'video' || postFormat === 'reel' || postFormat === 'story' ? (
@@ -1574,7 +1566,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   <div
                     style={{
                       fontSize: 13.5,
-                      lineHeight: 1.6,
+                      lineHeight: 'var(--lh-text)',
                       whiteSpace: 'pre-wrap',
                       wordBreak: 'break-word',
                     }}

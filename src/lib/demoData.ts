@@ -183,7 +183,7 @@ export const PREVIEW_POSTS: SocialPost[] = [
     businessId: 'preview-biz-1',
     title: 'إطلاق حملة سماعات Studio Pro الجديدة',
     content:
-      'تجربة صوتية استثنائية وتصميم فائق الدقة — أطلقنا اليوم الإصدار الجديد من Studio Pro بتغطية شاملة على كل قنواتنا.\n\nMeet the next chapter of Studio Pro acoustics. Crafted for creators who never compromise on clarity.',
+      'تجربة صوتية استثنائية وتصميم فائق الدقة. أطلقنا اليوم الإصدار الجديد من Studio Pro بتغطية شاملة على كل قنواتنا.\n\nMeet the next chapter of Studio Pro acoustics. Crafted for creators who never compromise on clarity.',
     platforms: ['instagram', 'facebook', 'tiktok', 'x'],
     status: 'published',
     publishedAt: hrs(-18),
@@ -202,7 +202,7 @@ export const PREVIEW_POSTS: SocialPost[] = [
     id: 'preview-p2',
     ownerId: 'preview',
     businessId: 'preview-biz-1',
-    title: 'كواليس تجهيز محتوى الأسبوع — Creator Desk',
+    title: 'كواليس تجهيز محتوى الأسبوع: Creator Desk',
     content:
       'كيف نخطط ونصور 30 محتوى عالي الجودة في يوم واحد فقط؟ إليك خطوات التنظيم داخل الاستوديو الخاص بنا.\n\nBehind the lens: our exact batch-production workflow for 6 platforms at once.',
     platforms: ['instagram', 'linkedin', 'tiktok'],
@@ -242,9 +242,9 @@ export const PREVIEW_POSTS: SocialPost[] = [
     id: 'preview-p4',
     ownerId: 'preview',
     businessId: 'preview-biz-2',
-    title: 'قائمة الصيف الجديدة — Iced Spanish Latte',
+    title: 'قائمة الصيف الجديدة: Iced Spanish Latte',
     content:
-      'تفاصيل صباحية هادئة تبدأ بأفضل كوب قهوة مختصة في فروع Lumière — شاركنا مشروبك المفضل!\n\nGolden-hour Mediterranean iced coffee crafted fresh every morning.',
+      'تفاصيل صباحية هادئة تبدأ بأفضل كوب قهوة مختصة في فروع Lumière، شاركنا مشروبك المفضل!\n\nGolden-hour Mediterranean iced coffee crafted fresh every morning.',
     platforms: ['instagram', 'facebook', 'tiktok'],
     status: 'published',
     publishedAt: hrs(-30),
@@ -433,7 +433,7 @@ export const PREVIEW_LOGS: ActivityLog[] = [
     ownerId: 'preview',
     businessId: 'preview-biz-2',
     action: 'post_published',
-    summary: 'Published "قائمة الصيف الجديدة — Iced Spanish Latte" to instagram, facebook, tiktok',
+    summary: 'Published "قائمة الصيف الجديدة: Iced Spanish Latte" to instagram, facebook, tiktok',
     platforms: ['instagram', 'facebook', 'tiktok'],
     createdAt: hrs(-30),
   },

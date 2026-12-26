@@ -206,8 +206,8 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           <h1 className="page-title">{t.channels.title}</h1>
           <p className="page-subtitle">
             {isAr
-              ? `تم ربط ${connectedPlatformsCount} من أصل ${PLATFORM_LIST.length} منصات سوشيال ميديا — مع تجديد تلقائي للتوكنات.`
-              : `${connectedPlatformsCount} of ${PLATFORM_LIST.length} social platforms connected — with automatic token renewal.`}
+              ? `تم ربط ${connectedPlatformsCount} من أصل ${PLATFORM_LIST.length} منصات سوشيال ميديا.`
+              : `${connectedPlatformsCount} of ${PLATFORM_LIST.length} social platforms connected.`}
           </p>
         </div>
         <div className="page-header-actions">
@@ -238,7 +238,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
             </p>
           </div>
           <span className="status-pill status-connected tabular">
-            {connectedPlatformsCount} / {PLATFORM_LIST.length}
+            <bdi dir="ltr">{connectedPlatformsCount} / {PLATFORM_LIST.length}</bdi>
           </span>
         </div>
 
@@ -336,7 +336,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                           {copiedKey === `wh-${pl.id}` ? <Check size={13} /> : <Copy size={13} />}
                         </button>
                       </div>
-                      <p style={{ margin: '6px 0 0', fontSize: 12, lineHeight: 1.6, color: 'var(--text-muted)' }}>
+                      <p style={{ margin: '6px 0 0', fontSize: 12, lineHeight: 'var(--lh-text)', color: 'var(--text-muted)' }}>
                         {isAr
                           ? <>عشان الردود من صندوق الوارد توصل للعميل، ابعت مع كل رسالة <bdi className="mono">replyUrl</bdi> (رابط HTTPS بيستقبل الرد) و <bdi className="mono">messageId</bdi>.</>
                           : <>To deliver inbox replies to the customer, send <span className="mono">replyUrl</span> (an HTTPS address that receives the reply) and <span className="mono">messageId</span> with every message.</>}
@@ -579,7 +579,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   <Server size={18} style={{ color: 'var(--accent)' }} />
                   <h3 className="card-title" style={{ fontSize: 14.5 }}>{t.channels.serverUrlTitle}</h3>
                 </div>
-                <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 'var(--lh-text)' }}>
                   {t.channels.serverUrlDesc}
                 </p>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

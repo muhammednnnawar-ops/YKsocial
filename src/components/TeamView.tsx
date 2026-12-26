@@ -8,6 +8,7 @@ import {
   type SocialPost,
   type TeamMember,
 } from '../types/social';
+import { ApprovalNote } from './ApprovalNote';
 import { PlatformBadge, PlatformIcon } from './PlatformBadge';
 
 interface TeamViewProps {
@@ -154,9 +155,10 @@ export const TeamView: React.FC<TeamViewProps> = ({
                       </div>
                     </div>
                   </div>
-                  <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                  <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 'var(--lh-text)' }}>
                     {post.content}
                   </p>
+                  <ApprovalNote post={post} lang={lang} />
                   {mayPublish ? <div style={{ display: 'flex', gap: 8 }}>
                     <button
                       className="btn btn-emerald btn-sm"
@@ -238,7 +240,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
         <div className="modal-backdrop" onClick={() => setInvite(null)}>
           <div className="modal-card" role="dialog" aria-labelledby="team-invite-title" onClick={(e) => e.stopPropagation()}>
             <h3 id="team-invite-title" style={{ margin: '0 0 10px' }}>{isAr ? 'رابط الدعوة جاهز' : 'The invitation link is ready'}</h3>
-            <p style={{ margin: '0 0 12px', fontSize: 14, lineHeight: 1.7, color: 'var(--text-secondary)' }}>
+            <p style={{ margin: '0 0 12px', fontSize: 14, lineHeight: 'var(--lh-text)', color: 'var(--text-secondary)' }}>
               {isAr ? (
                 <>التطبيق مش بيبعت إيميلات، فانسخ الرابط وابعته بنفسك. الرابط بيشتغل مرة واحدة، لمدة 7 أيام، ولازم الدخول بالبريد <bdi>{invite.email}</bdi>.</>
               ) : (
@@ -294,7 +296,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
                   <option value="approver">{t.team.roles.approver}</option>
                   <option value="analyst">{t.team.roles.analyst}</option>
                 </select>
-                <span style={{ fontSize: 12.5, lineHeight: 1.6, color: 'var(--text-muted)' }}>
+                <span style={{ fontSize: 12.5, lineHeight: 'var(--lh-text)', color: 'var(--text-muted)' }}>
                   {ROLE_HINTS[role][isAr ? 0 : 1]}
                 </span>
               </label>

@@ -269,7 +269,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <div className="admin-status-row">
               <span>{isAr ? 'منصات OAuth المفعّلة' : 'Configured OAuth Platforms'}</span>
               <span className="status-pill status-connected tabular">
-                {configuredOAuthCount} / {integrations.length || 7}
+                <bdi dir="ltr">{configuredOAuthCount} / {integrations.length || 7}</bdi>
               </span>
             </div>
             <div className="admin-status-row">
@@ -320,18 +320,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
             >
               <option value="gemini-2.5-flash">
                 {isAr
-                  ? 'Gemini 2.5 Flash — الأنسب للشغل اليومي (سريع + ذكي + اقتصادي) [موصى به]'
-                  : 'Gemini 2.5 Flash — Best for daily social content (Fast + Smart) [Recommended]'}
+                  ? 'Gemini 2.5 Flash: الأنسب للشغل اليومي (سريع + ذكي + اقتصادي) [موصى به]'
+                  : 'Gemini 2.5 Flash: Best for daily social content (Fast + Smart) [Recommended]'}
               </option>
               <option value="gemini-2.5-pro">
                 {isAr
-                  ? 'Gemini 2.5 Pro — للحملات الاستراتيجية والكتابة الإبداعية المتقدمة'
-                  : 'Gemini 2.5 Pro — Deep strategic campaigns & advanced copywriting'}
+                  ? 'Gemini 2.5 Pro: للحملات الاستراتيجية والكتابة الإبداعية المتقدمة'
+                  : 'Gemini 2.5 Pro: Deep strategic campaigns & advanced copywriting'}
               </option>
               <option value="gemini-2.0-flash">
                 {isAr
-                  ? 'Gemini 2.0 Flash — خفيف وسريع جداً للردود الفورية'
-                  : 'Gemini 2.0 Flash — Lightweight & ultra-fast for quick replies'}
+                  ? 'Gemini 2.0 Flash: خفيف وسريع جداً للردود الفورية'
+                  : 'Gemini 2.0 Flash: Lightweight & ultra-fast for quick replies'}
               </option>
             </select>
           </label>
