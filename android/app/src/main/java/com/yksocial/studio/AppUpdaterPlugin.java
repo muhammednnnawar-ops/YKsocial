@@ -30,6 +30,23 @@ public class AppUpdaterPlugin extends Plugin {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
+    @Override
+    public void load() {
+        super.load();
+        // Automatically free the cached installer APK after an update completes
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                File cachedApk = new File(ctx.getCacheDir(), "NovelSocial-update.apk");
+                if (cachedApk.exists()) {
+                    cachedApk.delete();
+                }
+            }
+        } catch (Exception ignored) {
+            // Non-fatal cleanup
+        }
+    }
+
     @PluginMethod
     public void getAppVersion(PluginCall call) {
         try {

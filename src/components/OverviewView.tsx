@@ -127,7 +127,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="kpi-card">
           <div className="kpi-label">
             <span>{t.overview.totalFollowers}</span>
-            <Users size={15} />
+            <span className="kpi-icon kpi-icon-accent">
+              <Users size={15} />
+            </span>
           </div>
           <div className="kpi-value tabular">{fmtCompact(totalFollowers)}</div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -142,7 +144,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="kpi-card">
           <div className="kpi-label">
             <span>{t.overview.monthlyReach}</span>
-            <ArrowUpRight size={15} />
+            <span className="kpi-icon kpi-icon-emerald">
+              <ArrowUpRight size={15} />
+            </span>
           </div>
           <div className="kpi-value tabular">{fmtCompact(totalReach)}</div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -157,7 +161,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="kpi-card">
           <div className="kpi-label">
             <span>{t.overview.avgEngagement}</span>
-            <Sparkles size={15} />
+            <span className="kpi-icon kpi-icon-amber">
+              <Sparkles size={15} />
+            </span>
           </div>
           <div className="kpi-value tabular">{avgEngagement.toFixed(1)}%</div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -174,7 +180,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('calendar')}>
           <div className="kpi-label">
             <span>{t.overview.scheduledQueue}</span>
-            <CalendarClock size={15} />
+            <span className="kpi-icon">
+              <CalendarClock size={15} />
+            </span>
           </div>
           <div className="kpi-value tabular">{scheduledPosts.length}</div>
           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
@@ -185,7 +193,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('inbox')}>
           <div className="kpi-label">
             <span>{t.overview.unreadInbox}</span>
-            <Inbox size={15} />
+            <span className={`kpi-icon ${unreadInboxCount > 0 ? 'kpi-icon-accent' : 'kpi-icon-emerald'}`}>
+              <Inbox size={15} />
+            </span>
           </div>
           <div className="kpi-value tabular">{unreadInboxCount}</div>
           <span
@@ -203,74 +213,83 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       {/* Channel Health Grid */}
       <section className="card card-pad">
         <div className="card-header">
-          <h2 className="card-title">{t.overview.connectedChannels}</h2>
+          <div>
+            <h2 className="card-title">{t.overview.connectedChannels}</h2>
+          </div>
           {mayManageChannels ? <button className="btn btn-subtle btn-sm" onClick={() => onNavigate('channels')}>
             {t.actions.addChannel}
           </button> : null}
         </div>
-        <div className="grid-3">
-          {accounts.map((acc) => {
-            const meta = PLATFORMS[acc.platform];
-            return (
-              <div
-                key={acc.id}
-                style={{
-                  border: '1px solid var(--border-hairline)',
-                  borderRadius: 12,
-                  padding: '14px 16px',
-                  background: 'var(--bg-canvas)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <PlatformBadge platform={acc.platform} lang={lang} />
-                  <span className={`status-pill status-${acc.status}`}>
-                    {t.channels[acc.status]}
-                  </span>
-                </div>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 14.5 }}>{acc.displayName}</div>
-                  <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    {acc.handle}
-                  </div>
-                </div>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                    gap: 8,
-                    paddingTop: 8,
-                    borderTop: '1px solid var(--border-hairline)',
-                  }}
-                >
-                  <div>
-                    <div className="tabular" style={{ fontWeight: 700, fontSize: 14 }}>
-                      {fmtCompact(acc.followersCount)}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.followers}</div>
+        {accounts.length === 0 ? (
+          <div className="empty-state-box">
+            <div style={{ fontSize: 14, fontWeight: 700 }}>
+              {lang === 'ar' ? 'لم تقم بربط أي قناة سوشيال ميديا بعد' : 'No social channels connected yet'}
+            </div>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
+              {lang === 'ar'
+                ? 'اربط صفحات فيسبوك وإنستجرام وX ولينكدإن وتيك توك ويوتيوب لتبدأ النشر والجدولة من مكان واحد.'
+                : 'Connect Facebook, Instagram, X, LinkedIn, TikTok, or YouTube to publish and schedule from one place.'}
+            </p>
+            {mayManageChannels ? (
+              <button className="btn btn-primary btn-sm" onClick={() => onNavigate('channels')}>
+                <Plus size={14} /> {t.actions.addChannel}
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="grid-3">
+            {accounts.map((acc) => {
+              const meta = PLATFORMS[acc.platform];
+              return (
+                <div key={acc.id} className="channel-tile">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <PlatformBadge platform={acc.platform} lang={lang} />
+                    <span className={`status-pill status-${acc.status}`}>
+                      {t.channels[acc.status]}
+                    </span>
                   </div>
                   <div>
-                    <div className="tabular" style={{ fontWeight: 700, fontSize: 14 }}>
-                      {fmtCompact(acc.monthlyReach)}
+                    <div style={{ fontWeight: 700, fontSize: 14.5 }}>{acc.displayName}</div>
+                    <div className="mono handle-ltr" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      {acc.handle}
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.reach}</div>
                   </div>
-                  <div>
-                    <div
-                      className="tabular"
-                      style={{ fontWeight: 700, fontSize: 14, color: meta.color === '#1E293B' ? 'var(--text-primary)' : meta.color }}
-                    >
-                      {acc.engagementRate.toFixed(1)}%
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                      gap: 8,
+                      paddingTop: 10,
+                      borderTop: '1px solid var(--border-hairline)',
+                    }}
+                  >
+                    <div>
+                      <div className="tabular" style={{ fontWeight: 700, fontSize: 14.5 }}>
+                        {fmtCompact(acc.followersCount)}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.followers}</div>
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.engagement}</div>
+                    <div>
+                      <div className="tabular" style={{ fontWeight: 700, fontSize: 14.5 }}>
+                        {fmtCompact(acc.monthlyReach)}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.reach}</div>
+                    </div>
+                    <div>
+                      <div
+                        className="tabular"
+                        style={{ fontWeight: 700, fontSize: 14.5, color: meta.color === '#1E293B' ? 'var(--text-primary)' : meta.color }}
+                      >
+                        {acc.engagementRate.toFixed(1)}%
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.engagement}</div>
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Queue + Approvals & Activity */}
@@ -283,31 +302,27 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </button>
           </div>
           {scheduledPosts.length === 0 ? (
-            <p style={{ color: 'var(--text-muted)', fontSize: 13.5, margin: 0 }}>{t.overview.noUpcoming}</p>
+            <div className="empty-state-box">
+              <p style={{ color: 'var(--text-secondary)', fontSize: 13.5, margin: 0 }}>{t.overview.noUpcoming}</p>
+              {mayEdit ? (
+                <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('composer')}>
+                  <Plus size={14} /> {t.actions.newPost}
+                </button>
+              ) : null}
+            </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {scheduledPosts.slice(0, 4).map((post) => (
-                <div
-                  key={post.id}
-                  style={{
-                    display: 'flex',
-                    gap: 12,
-                    alignItems: 'center',
-                    padding: 12,
-                    borderRadius: 10,
-                    border: '1px solid var(--border-hairline)',
-                    background: 'var(--bg-canvas)',
-                  }}
-                >
+                <div key={post.id} className="list-row-card">
                   {post.mediaUrl ? (
                     <img
                       src={post.mediaUrl}
                       alt={post.title}
-                      style={{ width: 56, height: 56, borderRadius: 8, objectFit: 'cover', flexShrink: 0 }}
+                      style={{ width: 54, height: 54, borderRadius: 10, objectFit: 'cover', flexShrink: 0 }}
                     />
                   ) : null}
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>{post.title}</div>
+                    <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 5 }}>{post.title}</div>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                       {post.platforms.map((pl) => (
                         <PlatformBadge key={pl} platform={pl} lang={lang} compact />
@@ -347,15 +362,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               {pendingPosts.slice(0, 3).map((post) => (
                 <div
                   key={post.id}
-                  style={{
-                    padding: 12,
-                    borderRadius: 10,
-                    border: '1px solid var(--border-hairline)',
-                    background: 'var(--bg-canvas)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
+                  className="list-row-card"
+                  style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
                     <strong style={{ fontSize: 14 }}>{post.title}</strong>

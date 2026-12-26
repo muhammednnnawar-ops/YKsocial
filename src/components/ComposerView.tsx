@@ -622,7 +622,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                 placeholder={t.composer.aiTopicPlaceholder}
                 maxLength={240}
               />
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+              <div className="ai-controls-row">
                 <select
                   id="ai-tone-select"
                   className="select"

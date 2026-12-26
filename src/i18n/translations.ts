@@ -22,7 +22,7 @@ export const TRANSLATIONS = {
       switchTo: 'التبديل لهذا البيزنس',
       activeBadge: 'نشط الآن',
       name: 'اسم البيزنس / البراند',
-      namePlaceholder: 'مثال: متجر YK للأزياء أو مطعم لوميير',
+      namePlaceholder: 'مثال: متجر Novel للأزياء أو مطعم لوميير',
       industry: 'المجال / القطاع',
       industryPlaceholder: 'مثال: تجارة إلكترونية، مطاعم، عقارات',
       brandColor: 'لون الهوية',
@@ -69,7 +69,7 @@ export const TRANSLATIONS = {
     banners: {
       previewTitle: 'وضع الاستعراض التفاعلي',
       previewDesc:
-        'جرّب التبديل بين الأنشطة التجارية (YK Tech و Lumière Café) واستكشف كل الأدوات. عند الحفظ أو الإضافة سيُطلب تسجيل الدخول بحساب Google لمزامنة بياناتك.',
+        'جرّب التبديل بين الأنشطة التجارية (Novel Studio و Lumière Café) واستكشف كل الأدوات. عند الحفظ أو الإضافة سيُطلب تسجيل الدخول لحفظ ومزامنة بياناتك.',
       emptyWorkspaceTitle: 'مساحة عملك جاهزة للانطلاق',
       emptyWorkspaceDesc:
         'أنشئ أول بيزنس لك أو قم بتهيئة مساحة تجريبية شاملة تحتوي على نشاطين تجاريين بقنواتهما ومنشوراتهما بنقرة واحدة.',
@@ -276,7 +276,7 @@ export const TRANSLATIONS = {
       switchTo: 'Switch Workspace',
       activeBadge: 'Active',
       name: 'Business / Brand Name',
-      namePlaceholder: 'e.g. YK Fashion Store or Lumière Café',
+      namePlaceholder: 'e.g. Novel Fashion Store or Lumière Café',
       industry: 'Industry / Category',
       industryPlaceholder: 'e.g. E-Commerce, Hospitality, Real Estate',
       brandColor: 'Brand Accent',
@@ -323,7 +323,7 @@ export const TRANSLATIONS = {
     banners: {
       previewTitle: 'Interactive Preview Mode',
       previewDesc:
-        'Try switching between sample businesses (YK Tech & Lumière Café) right now. Saving or creating data prompts Google Sign-In for real-time sync.',
+        'Try switching between sample businesses (Novel Studio & Lumière Café) right now. Saving or creating data prompts sign-in for real-time sync.',
       emptyWorkspaceTitle: 'Your Workspace Is Ready',
       emptyWorkspaceDesc:
         'Create your first business or load our 2-business starter pack (channels, scheduled campaigns, inbox, and media) in one click.',

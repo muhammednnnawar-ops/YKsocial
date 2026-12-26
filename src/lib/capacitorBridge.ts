@@ -188,7 +188,7 @@ export async function syncNativeStatusBar(theme: ThemeMode): Promise<void> {
     });
     if (Capacitor.getPlatform() === 'android') {
       await StatusBar.setBackgroundColor({
-        color: theme === 'dark' ? '#111317' : '#F6F3ED',
+        color: theme === 'dark' ? '#0B0E14' : '#F5F5F2',
       });
     }
   } catch {

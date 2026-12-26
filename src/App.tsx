@@ -1600,6 +1600,7 @@ export const App: React.FC = () => {
     triggerHaptic(true);
     setSection(next);
     setMobileDrawerOpen(false);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
   };
 
   const renderBusinessSwitcher = () => {
@@ -1641,6 +1642,19 @@ export const App: React.FC = () => {
     );
   };
 
+  const navGroups: { label: string; ids: NavSection[] }[] = [
+    { label: lang === 'ar' ? 'النشر والمحتوى' : 'Publishing', ids: ['overview', 'composer', 'calendar', 'media'] },
+    { label: lang === 'ar' ? 'التفاعل والتحليل' : 'Engage & Insights', ids: ['inbox', 'analytics'] },
+    { label: lang === 'ar' ? 'الإدارة والربط' : 'Workspace', ids: ['businesses', 'channels', 'team', 'admin'] },
+  ];
+
+  const userInitials = (user?.displayName || user?.email || 'NS')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
+
   const renderSidebarNav = () => (
     <>
       <div className="sidebar-brand">
@@ -1656,19 +1670,28 @@ export const App: React.FC = () => {
 
       {renderWorkspaceSwitcher()}
       <nav className="sidebar-nav" aria-label="Main navigation">
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            id={`nav-${item.id}`}
-            type="button"
-            className={`nav-btn ${section === item.id ? 'active' : ''}`}
-            onClick={() => navigate(item.id)}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-            {item.badge ? <span className="nav-badge">{item.badge}</span> : null}
-          </button>
-        ))}
+        {navGroups.map((group) => {
+          const items = navItems.filter((item) => group.ids.includes(item.id));
+          if (!items.length) return null;
+          return (
+            <div key={group.label} className="nav-group">
+              <div className="nav-group-label">{group.label}</div>
+              {items.map((item) => (
+                <button
+                  key={item.id}
+                  id={`nav-${item.id}`}
+                  type="button"
+                  className={`nav-btn ${section === item.id ? 'active' : ''}`}
+                  onClick={() => navigate(item.id)}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                  {item.badge ? <span className="nav-badge">{item.badge}</span> : null}
+                </button>
+              ))}
+            </div>
+          );
+        })}
       </nav>
 
       <div className="sidebar-footer">
@@ -1714,38 +1737,44 @@ export const App: React.FC = () => {
           </button>
         ) : null}
         {user ? (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ minWidth: 0 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 700,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {user.displayName || user.email}
-              </div>
-              <div
-                style={{
-                  fontSize: 11.5,
-                  color: 'var(--text-muted)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {user.email}
+          <div className="sidebar-user-card">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+              <span className="user-avatar-circle" aria-hidden="true">
+                {userInitials || 'NS'}
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 700,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {user.displayName || user.email}
+                </div>
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-muted)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {user.email}
+                </div>
               </div>
             </div>
             <button
               id="signout-btn"
               className="icon-btn"
+              style={{ flexShrink: 0, width: 32, height: 32 }}
               title={t.actions.signOut}
               onClick={handleSignOut}
             >
-              <LogOut size={15} />
+              <LogOut size={14} />
             </button>
           </div>
         ) : (
@@ -2028,7 +2057,10 @@ export const App: React.FC = () => {
           onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
           onOpenSignIn={() => setAuthModalMode('signin')}
           onOpenSignUp={() => setAuthModalMode('signup')}
-          onTryPreview={() => setPreviewMode(true)}
+          onTryPreview={() => {
+            setPreviewMode(true);
+            if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
+          }}
         />
         {authModalMode ? (
           <AuthModal
@@ -2075,6 +2107,17 @@ export const App: React.FC = () => {
           </div>
 
           <div className="topbar-actions">
+            {may('content') && section !== 'composer' ? (
+              <button
+                id="topbar-new-post-btn"
+                className="btn btn-primary btn-sm topbar-quick-post"
+                onClick={() => navigate('composer')}
+              >
+                <PenSquare size={14} />
+                <span>{t.actions.newPost}</span>
+              </button>
+            ) : null}
+
             <button
               id="lang-toggle-btn"
               className="btn btn-secondary btn-sm topbar-lang-btn"
