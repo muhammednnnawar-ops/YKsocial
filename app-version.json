@@ -1,8 +1,8 @@
 {
-  "version": "3.0.0",
-  "versionCode": 12,
+  "version": "3.1.0",
+  "versionCode": 13,
   "apkUrl": "https://github.com/muhammednnnawar-ops/novel-social/releases/download/latest-apk/NovelSocial.apk",
-  "releaseNotesAr": "إعادة تصميم شاملة وعصرية للواجهة: ألوان داكنة وفاتحة أوضح وأعمق، قائمة جانبية مقسمة بوضوح لـ 3 مجموعات، شريط علوي وسفلي زجاجي أنيق للموبايل، بطاقات إحصائيات أوضح بدون فراغات، ومسح تلقائي لملف التحديث من الكاش بعد التثبيت.",
-  "releaseNotesEn": "Full modern UI redesign: crisper Obsidian Dark & Alabaster Light themes, grouped sidebar navigation, frosted top & mobile bottom bars, elevated KPI & channel tiles, and automatic installer APK cache cleanup after updates.",
+  "releaseNotesAr": "هوية جديدة لـ Novel Social: لوجو وأيقونة وألوان وخطوط Novel الرسمية. الرئيسية وشاشة منشور جديد بقوا أبسط، والقراءة بالعربي أوضح، وملاحظات العميل على المنشورات بتظهر لفريقك.",
+  "releaseNotesEn": "A new Novel Social identity: logo, icon, colours and the official Novel fonts. Home and New post are simpler, Arabic is easier to read, and client notes on posts are shown to your team.",
   "forceUpdate": false
 }

@@ -25,6 +25,13 @@
   transition: transform 0.6s var(--ease-spring);
 }
 
+.logo-dot {
+  fill: var(--gold);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: breathe 6s ease-in-out infinite;
+}
+
 .logo:hover .logo-bubble {
   transform: translate(-9px, 6px);
 }
@@ -36,10 +43,10 @@
 @keyframes breathe {
   0%,
   100% {
-    transform: scale(1);
+    transform: scale(0.86);
   }
   50% {
-    transform: scale(1.08);
+    transform: scale(1.16);
   }
 }
 
@@ -59,8 +66,8 @@
   animation: joinEnd 0.8s var(--ease-out) backwards;
 }
 
-.splash .logo-mark {
-  animation: breathe 1.8s 0.9s ease-in-out infinite;
+.splash .logo-dot {
+  animation: dotIn 0.6s 0.35s var(--ease-spring) backwards, breathe 1.6s 1s ease-in-out infinite;
 }
 
 @keyframes joinStart {
@@ -74,6 +81,12 @@
   from {
     opacity: 0;
     transform: translate(70px, -50px);
+  }
+}
+
+@keyframes dotIn {
+  from {
+    transform: scale(0);
   }
 }
 
@@ -342,6 +355,9 @@
     height: 260px;
     top: auto;
     bottom: -60px;
+  }
+  .welcome > .logo-mark .logo-dot {
+    display: none;
   }
   .stats {
     grid-template-columns: 1fr 1fr;
