@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   BarChart3,
   Building2,
   CalendarDays,
@@ -285,9 +286,13 @@ export const App: React.FC = () => {
         setSection('overview');
         return true;
       }
+      if (!user && previewMode) {
+        leavePreview();
+        return true;
+      }
       return false;
     });
-  }, [availableUpdate?.forceUpdate, mobileDrawerOpen, section, updateModalOpen]);
+  }, [availableUpdate?.forceUpdate, mobileDrawerOpen, previewMode, section, updateModalOpen, user]);
 
   const refreshFailed = useRef(false);
   const refreshWorkspace = useCallback(async () => {
@@ -608,6 +613,29 @@ export const App: React.FC = () => {
   const mediaAssets = useMemo(() => allMedia.filter(belongsToActive), [allMedia, belongsToActive]);
   const teamMembers = useMemo(() => allTeam.filter(belongsToActive), [allTeam, belongsToActive]);
   const activityLogs = useMemo(() => allLogs.filter(belongsToActive), [allLogs, belongsToActive]);
+
+  // The preview is a step in the browser history, so the back button returns to the home page
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      setPreviewMode(Boolean(e.state?.preview));
+      setMobileDrawerOpen(false);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const openPreview = () => {
+    window.history.pushState({ preview: true }, '');
+    setPreviewMode(true);
+    window.scrollTo({ top: 0 });
+  };
+
+  const leavePreview = () => {
+    if (window.history.state?.preview) window.history.back();
+    else setPreviewMode(false);
+    setMobileDrawerOpen(false);
+    window.scrollTo({ top: 0 });
+  };
 
   const ensureSignedIn = useCallback((): UserProfile | null => {
     if (user) return user;
@@ -1666,7 +1694,18 @@ export const App: React.FC = () => {
   const renderSidebarNav = () => (
     <>
       <div className="sidebar-brand">
-        <Logo tagline={t.brandSubtitle} />
+        {user ? (
+          <Logo tagline={t.brandSubtitle} />
+        ) : (
+          <button
+            type="button"
+            className="logo-link"
+            onClick={leavePreview}
+            aria-label={lang === 'ar' ? 'الرجوع للصفحة الرئيسية' : 'Back to the home page'}
+          >
+            <Logo tagline={t.brandSubtitle} />
+          </button>
+        )}
       </div>
 
       {renderWorkspaceSwitcher()}
@@ -2059,10 +2098,7 @@ export const App: React.FC = () => {
           onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
           onOpenSignIn={() => setAuthModalMode('signin')}
           onOpenSignUp={() => setAuthModalMode('signup')}
-          onTryPreview={() => {
-            setPreviewMode(true);
-            if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
-          }}
+          onTryPreview={openPreview}
         />
         {authModalMode ? (
           <AuthModal
@@ -2192,6 +2228,9 @@ export const App: React.FC = () => {
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn btn-primary btn-sm" onClick={() => setAuthModalMode('signup')}>
                   {lang === 'ar' ? 'إنشاء حساب' : 'Sign Up'}
+                </button>
+                <button id="preview-exit-btn" className="btn btn-secondary btn-sm" onClick={leavePreview}>
+                  <ArrowRight size={14} className="back-arrow" /> {lang === 'ar' ? 'الصفحة الرئيسية' : 'Home page'}
                 </button>
               </div>
             </div>

@@ -1,4 +1,8 @@
 /* The public page */
+html:has(.landing) {
+  scroll-behavior: smooth;
+}
+
 .landing {
   background: var(--bg-canvas);
   overflow-x: clip;
@@ -26,6 +30,7 @@
 }
 
 .landing-nav {
+  position: relative;
   height: 76px;
   display: flex;
   align-items: center;
@@ -58,6 +63,83 @@
 .landing-nav-actions {
   display: flex;
   align-items: center;
+  gap: 8px;
+}
+
+#landing-menu-btn {
+  display: none;
+  position: relative;
+  z-index: 32;
+  width: 44px;
+  height: 44px;
+}
+
+.landing-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(10, 13, 24, 0.55);
+  animation: fadeIn 0.25s ease;
+}
+
+.landing-menu {
+  position: absolute;
+  z-index: 31;
+  top: calc(100% - 4px);
+  inset-inline: 18px;
+  padding: 10px;
+  border-radius: 20px;
+  background: var(--indigo);
+  box-shadow: 0 24px 60px rgba(8, 11, 24, 0.5);
+  transform-origin: top;
+  animation: menuIn 0.35s var(--ease-out);
+}
+
+@keyframes menuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.98);
+  }
+}
+
+.landing-menu nav,
+.landing-menu-group {
+  display: grid;
+  gap: 2px;
+}
+
+.landing-menu-group {
+  margin-block: 8px;
+  padding-block: 8px;
+  border-block: 1px solid rgba(255, 255, 255, 0.13);
+}
+
+.landing-menu nav a,
+.landing-menu-group button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 48px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.landing-menu nav a:hover,
+.landing-menu-group button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.landing-menu-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
 
@@ -549,8 +631,12 @@ html[lang='en'] .landing h1 {
 }
 
 @media (max-width: 900px) {
-  .landing-nav nav {
+  .landing-nav > nav,
+  .landing-nav-actions {
     display: none;
+  }
+  #landing-menu-btn {
+    display: inline-flex;
   }
   .landing-hero {
     grid-template-columns: minmax(0, 1fr);
@@ -575,15 +661,6 @@ html[lang='en'] .landing h1 {
   .wrap {
     padding-inline: 18px;
   }
-  .landing-nav {
-    gap: 8px;
-  }
-  .landing-nav-actions {
-    gap: 6px;
-  }
-  .landing-nav .logo {
-    gap: 8px;
-  }
   .landing-ctas .btn {
     flex: 1 1 100%;
   }
@@ -605,12 +682,6 @@ html[lang='en'] .landing h1 {
     gap: 20px;
   }
   .phone {
-    display: none;
-  }
-}
-
-@media (max-width: 380px) {
-  .landing-nav .icon-btn + .icon-btn {
     display: none;
   }
 }

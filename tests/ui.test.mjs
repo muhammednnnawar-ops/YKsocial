@@ -133,6 +133,43 @@ test('language and theme choice are remembered', async () => {
   assert.deepEqual(root, { dir: 'ltr', theme: 'light' });
 });
 
+test('the home page menu works on a phone, and a visitor can leave the preview', async () => {
+  const page = await visitor({ viewport: { width: 360, height: 740 } });
+  await page.goto(BARE);
+  await page.click('#landing-menu-btn');
+  for (const href of ['#features', '#mobile-app', 'https://novelallin.com']) {
+    const box = await page.locator(`.landing-menu nav a[href="${href}"]`).boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 360, `${href} is on the screen`);
+  }
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  const before = await theme();
+  await page.locator('.landing-menu-group button').nth(1).click();
+  assert.notEqual(await theme(), before, 'the theme changes from the menu');
+  await page.click('#landing-menu-signin');
+  await page.locator('#auth-email-input').waitFor();
+  assert.equal(await page.locator('.landing-menu').count(), 0, 'the menu closes');
+  await page.reload();
+  await page.click('#landing-menu-btn');
+  await page.keyboard.press('Escape');
+  await page.locator('.landing-menu').waitFor({ state: 'detached' });
+
+  const home = page.locator('.landing-hero');
+  const exits = [
+    () => page.click('#preview-exit-btn'),
+    () => page.goBack(),
+    async () => {
+      await page.locator('.mobile-brand .icon-btn').click();
+      await page.locator('.logo-link:visible').click();
+    },
+  ];
+  for (const leave of exits) {
+    await page.click('#landing-preview-btn');
+    await page.locator('#preview-exit-btn').waitFor();
+    await leave();
+    await home.waitFor();
+  }
+});
+
 test('signing up: short password, confirmation email, then the app opens', async () => {
   const email = newEmail();
   const page = await visitor();
