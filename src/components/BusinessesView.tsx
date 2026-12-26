@@ -256,8 +256,8 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
           <div style={{ flex: 1, minWidth: 200 }}>
             <strong style={{ display: 'block', fontSize: 14, marginBottom: 3 }}>
               {isAr
-                ? `عندك ${allAccounts.length} قناة مربوطة — رتّبهم في أنشطة تجارية منفصلة بضغطة واحدة!`
-                : `You have ${allAccounts.length} connected channels — group them into separate businesses!`}
+                ? `عندك ${allAccounts.length} قناة مربوطة ، رتّبهم في أنشطة تجارية منفصلة بضغطة واحدة!`
+                : `You have ${allAccounts.length} connected channels. Group them into separate businesses!`}
             </strong>
             <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
               {isAr
@@ -335,7 +335,7 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
               </div>
 
               {biz.description ? (
-                <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 'var(--lh-text)' }}>
                   {biz.description}
                 </p>
               ) : null}
@@ -374,7 +374,7 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
                   ))}
                   {bizAccounts.length > 5 ? (
                     <span className="chip" style={{ fontSize: 11.5, padding: '3px 8px' }}>
-                      +{bizAccounts.length - 5}
+                      <bdi dir="ltr">+{bizAccounts.length - 5}</bdi>
                     </span>
                   ) : null}
                 </div>
@@ -685,7 +685,7 @@ export const BusinessesView: React.FC<BusinessesViewProps> = ({
                             {acc.displayName}
                           </div>
                           <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            {acc.handle} • {acc.followersCount.toLocaleString()} {isAr ? 'متابع' : 'followers'}
+                            <bdi>{acc.handle}</bdi> • {acc.followersCount.toLocaleString('en-US')} {isAr ? 'متابع' : 'followers'}
                           </div>
                         </div>
                       </div>

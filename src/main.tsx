@@ -1,7 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import './fonts.css';
 import './index.css';
+import './brand.css';
+import './landing.css';
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },

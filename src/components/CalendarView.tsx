@@ -29,6 +29,7 @@ import {
   type SocialPost,
 } from '../types/social';
 import { canEdit, canPublish } from '../lib/publishing';
+import { ApprovalNote } from './ApprovalNote';
 import { PlatformBadge, PlatformIcon } from './PlatformBadge';
 import { PublishResults } from './PublishResults';
 
@@ -270,7 +271,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     ).padStart(2, '0')}`;
   })();
 
-  const monthTitle = new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', {
+  const monthTitle = new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US', {
     month: 'long',
     year: 'numeric',
   }).format(cursor);
@@ -475,7 +476,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   ))}
                   {items.length > 3 ? (
                     <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      +{items.length - 3}
+                      <bdi dir="ltr">+{items.length - 3}</bdi>
                     </span>
                   ) : null}
                 </div>
@@ -533,10 +534,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   ))}
                   <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                     {new Date(post.scheduledAt || post.publishedAt || post.createdAt).toLocaleString(
-                      lang === 'ar' ? 'ar-EG' : 'en-US'
+                      lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US'
                     )}
                   </span>
                 </div>
+                <ApprovalNote post={post} lang={lang} />
                 <PublishResults post={post} lang={lang} />
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -598,7 +600,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 style={{ width: '100%', maxHeight: 220, objectFit: 'cover', borderRadius: 10, marginBottom: 12 }}
               />
             ) : null}
-            <p style={{ fontSize: 14, lineHeight: 1.65, whiteSpace: 'pre-wrap', margin: '0 0 12px' }}>
+            <p style={{ fontSize: 14, lineHeight: 'var(--lh-text)', whiteSpace: 'pre-wrap', margin: '0 0 12px' }}>
               {selectedPost.content}
             </p>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
@@ -730,7 +732,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 }}
               >
                 <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--emerald)' }}>
-                  {isAr ? 'تم إنشاء الرابط بنجاح — انسخه الآن (يظهر مرة واحدة للأمان):' : 'Link created — copy it now (shown once for security):'}
+                  {isAr ? 'تم إنشاء الرابط بنجاح، انسخه الآن (يظهر مرة واحدة للأمان):' : 'Link created. Copy it now (shown once for security):'}
                 </div>
                 <input className="input mono" readOnly value={freshUrl} style={{ fontSize: 11.5 }} />
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -776,7 +778,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         {lnk.title}
                       </strong>
                       <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {isAr ? 'ينتهي:' : 'Expires:'} {new Date(lnk.expiresAt).toLocaleDateString(isAr ? 'ar-EG' : 'en-US')}
+                        {isAr ? 'ينتهي:' : 'Expires:'} {new Date(lnk.expiresAt).toLocaleDateString(isAr ? 'ar-EG-u-nu-latn' : 'en-US')}
                       </span>
                     </div>
                     {onRevokeApprovalLink ? (
@@ -867,7 +869,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 200, overflowY: 'auto', marginBottom: 14 }}>
               {queueSlots.length === 0 ? (
                 <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '10px 12px', background: 'var(--bg-subtle)', borderRadius: 8 }}>
-                  {isAr ? 'لا توجد مواعيد محددة بعد — اختر أحد القوالب السريعة أو أضف خانة.' : 'No slots configured yet — pick a preset or add a slot.'}
+                  {isAr ? 'لا توجد مواعيد محددة بعد. اختر أحد القوالب السريعة أو أضف خانة.' : 'No slots configured yet. Pick a preset or add a slot.'}
                 </div>
               ) : (
                 queueSlots.map((slot, idx) => {
@@ -924,7 +926,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         border: '1px solid var(--border-subtle)',
                       }}
                     >
-                      {new Date(iso).toLocaleString(isAr ? 'ar-EG' : 'en-US', {
+                      {new Date(iso).toLocaleString(isAr ? 'ar-EG-u-nu-latn' : 'en-US', {
                         weekday: 'short',
                         month: 'short',
                         day: 'numeric',

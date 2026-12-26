@@ -1,14 +1,5 @@
 import React from 'react';
-import {
-  ArrowUpRight,
-  CalendarClock,
-  CheckCircle2,
-  Inbox,
-  Plus,
-  Send,
-  Sparkles,
-  Users,
-} from 'lucide-react';
+import { CalendarClock, CheckCircle2, Plus, Send } from 'lucide-react';
 import type { TranslationBundle } from '../i18n/translations';
 import {
   PLATFORMS,
@@ -19,7 +10,10 @@ import {
   type SocialAccount,
   type SocialPost,
 } from '../types/social';
-import { PlatformBadge } from './PlatformBadge';
+import { CountUp } from './CountUp';
+import { LogoMark } from './Logo';
+import { ApprovalNote } from './ApprovalNote';
+import { PlatformBadge, PlatformIcon } from './PlatformBadge';
 
 interface OverviewViewProps {
   t: TranslationBundle;
@@ -28,6 +22,7 @@ interface OverviewViewProps {
   posts: SocialPost[];
   inbox: InboxItem[];
   logs: ActivityLog[];
+  userName?: string;
   onNavigate: (section: NavSection) => void;
   onApprovePost: (post: SocialPost) => void;
   mayEdit: boolean;
@@ -40,7 +35,15 @@ interface OverviewViewProps {
 function fmtCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
+  return String(Math.round(n));
+}
+
+function timeUntil(iso: string, lang: Language): string {
+  const minutes = Math.round((new Date(iso).getTime() - Date.now()) / 60_000);
+  const rtf = new Intl.RelativeTimeFormat(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en', { numeric: 'auto' });
+  if (minutes < 60) return rtf.format(minutes, 'minute');
+  if (minutes < 48 * 60) return rtf.format(Math.round(minutes / 60), 'hour');
+  return rtf.format(Math.round(minutes / 1440), 'day');
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
@@ -50,6 +53,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   posts,
   inbox,
   logs,
+  userName,
   onNavigate,
   onApprovePost,
   mayEdit,
@@ -77,14 +81,32 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       : accounts.length
         ? accounts.reduce((acc, a) => acc + (a.engagementRate || 0), 0) / accounts.length
         : 0;
-  const scheduledPosts = posts.filter((p) => p.status === 'scheduled');
+  const scheduledPosts = posts
+    .filter((p) => p.status === 'scheduled')
+    .sort((a, b) => (a.scheduledAt || '~').localeCompare(b.scheduledAt || '~'));
   const pendingPosts = posts.filter((p) => p.status === 'pending_approval');
   const unreadInboxCount = inbox.filter((i) => i.status === 'unread').length;
 
+  const isAr = lang === 'ar';
+  const reconnectCount = accounts.filter((a) => a.status === 'reconnect_needed').length;
+  const nextPost = scheduledPosts.find((p) => p.scheduledAt && new Date(p.scheduledAt).getTime() > Date.now());
+  const hour = new Date().getHours();
+  const greeting = isAr
+    ? hour < 12 ? 'صباح الخير' : 'مساء الخير'
+    : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const firstName = (userName || '').trim().split(/\s+/)[0];
+  const attention: { count: number; label: string; section: NavSection }[] = [
+    { count: pendingPosts.length, label: isAr ? 'مستني موافقة' : 'waiting for approval', section: mayPublish ? 'team' : 'calendar' },
+    { count: unreadInboxCount, label: isAr ? 'رسايل ما اتقرتش' : 'unread messages', section: 'inbox' },
+    ...(mayManageChannels
+      ? [{ count: reconnectCount, label: isAr ? 'قنوات محتاجة ربط من جديد' : 'channels to link again', section: 'channels' as const }]
+      : []),
+  ];
+
   const formatDate = (iso?: string) => {
-    if (!iso) return '—';
+    if (!iso) return '';
     try {
-      return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', {
+      return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US', {
         month: 'short',
         day: 'numeric',
         hour: '2-digit',
@@ -97,199 +119,87 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   return (
     <>
-      <div className="page-header">
+      <section className="welcome on-indigo">
+        <LogoMark />
         <div>
-          <h1 className="page-title">{t.overview.title}</h1>
-          <p className="page-subtitle">{t.overview.subtitle}</p>
+          <h1 className="page-title">
+            {greeting}
+            {firstName ? (isAr ? `، ${firstName}` : `, ${firstName}`) : ''}
+          </h1>
+          <p className="page-subtitle">
+            {nextPost?.scheduledAt ? (
+              <>
+                {isAr ? 'المنشور الجاي' : 'Next post'} <strong>{nextPost.title}</strong>{' '}
+                {timeUntil(nextPost.scheduledAt, lang)}
+              </>
+            ) : isAr ? (
+              'مفيش حاجة مجدولة دلوقتي. ابدأ بفكرة واحدة.'
+            ) : (
+              'Nothing is scheduled right now. Start with one idea.'
+            )}
+          </p>
         </div>
-        <div className="page-header-actions">
-          {mayEdit ? <button
-            id="overview-new-post-btn"
-            className="btn btn-primary"
-            onClick={() => onNavigate('composer')}
-          >
-            <Plus size={16} />
-            {t.actions.newPost}
-          </button> : null}
-          <button
-            id="overview-open-calendar-btn"
-            className="btn btn-secondary"
-            onClick={() => onNavigate('calendar')}
-          >
+        <div className="welcome-row">
+          {mayEdit ? (
+            <button id="overview-new-post-btn" className="btn btn-emerald" onClick={() => onNavigate('composer')}>
+              <Plus size={17} />
+              {t.actions.newPost}
+            </button>
+          ) : null}
+          <button id="overview-open-calendar-btn" className="btn btn-subtle" onClick={() => onNavigate('calendar')}>
             <CalendarClock size={16} />
             {t.nav.calendar}
           </button>
-        </div>
-      </div>
-
-      {/* KPI Strip — 100% Real Data */}
-      <section className="kpi-grid" aria-label="KPIs">
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <span>{t.overview.totalFollowers}</span>
-            <span className="kpi-icon kpi-icon-accent">
-              <Users size={15} />
-            </span>
-          </div>
-          <div className="kpi-value tabular">{fmtCompact(totalFollowers)}</div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              {lang === 'ar'
-                ? `${connectedCount} من ${accounts.length} قناة متصلة`
-                : `${connectedCount} of ${accounts.length} active`}
-            </span>
-          </div>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <span>{t.overview.monthlyReach}</span>
-            <span className="kpi-icon kpi-icon-emerald">
-              <ArrowUpRight size={15} />
-            </span>
-          </div>
-          <div className="kpi-value tabular">{fmtCompact(totalReach)}</div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              {lang === 'ar'
-                ? `${publishedPosts.length} منشور منشور`
-                : `${publishedPosts.length} published`}
-            </span>
-          </div>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <span>{t.overview.avgEngagement}</span>
-            <span className="kpi-icon kpi-icon-amber">
-              <Sparkles size={15} />
-            </span>
-          </div>
-          <div className="kpi-value tabular">{avgEngagement.toFixed(1)}%</div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              {totalInteractions > 0
-                ? `${fmtCompact(totalInteractions)} ${lang === 'ar' ? 'تفاعل فعلي' : 'interactions'}`
-                : lang === 'ar'
-                  ? 'بحسب القنوات المربوطة'
-                  : 'From linked channels'}
-            </span>
-          </div>
-        </div>
-
-        <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('calendar')}>
-          <div className="kpi-label">
-            <span>{t.overview.scheduledQueue}</span>
-            <span className="kpi-icon">
-              <CalendarClock size={15} />
-            </span>
-          </div>
-          <div className="kpi-value tabular">{scheduledPosts.length}</div>
-          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            {pendingPosts.length} {t.overview.pendingApprovals}
-          </span>
-        </div>
-
-        <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('inbox')}>
-          <div className="kpi-label">
-            <span>{t.overview.unreadInbox}</span>
-            <span className={`kpi-icon ${unreadInboxCount > 0 ? 'kpi-icon-accent' : 'kpi-icon-emerald'}`}>
-              <Inbox size={15} />
-            </span>
-          </div>
-          <div className="kpi-value tabular">{unreadInboxCount}</div>
-          <span
-            style={{
-              fontSize: 12,
-              color: unreadInboxCount > 0 ? 'var(--accent)' : 'var(--emerald)',
-              fontWeight: 600,
-            }}
-          >
-            {inbox.length} {t.inbox.all}
-          </span>
+          {attention
+            .filter((item) => item.count)
+            .map((item) => (
+              <button key={item.section} type="button" className="btn btn-subtle attention" onClick={() => onNavigate(item.section)}>
+                <b className="tabular">{item.count}</b>
+                {item.label}
+              </button>
+            ))}
         </div>
       </section>
 
-      {/* Channel Health Grid */}
-      <section className="card card-pad">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">{t.overview.connectedChannels}</h2>
+      <section className="card stats" aria-label={isAr ? 'أرقامك' : 'Your numbers'}>
+        <div className="stat">
+          <div className="stat-label">{t.overview.totalFollowers}</div>
+          <div className="kpi-value tabular">
+            <CountUp value={totalFollowers} format={fmtCompact} />
           </div>
-          {mayManageChannels ? <button className="btn btn-subtle btn-sm" onClick={() => onNavigate('channels')}>
-            {t.actions.addChannel}
-          </button> : null}
+          <div className="stat-note">
+            {isAr ? `${connectedCount} من ${accounts.length} قناة متصلة` : `${connectedCount} of ${accounts.length} channels on`}
+          </div>
         </div>
-        {accounts.length === 0 ? (
-          <div className="empty-state-box">
-            <div style={{ fontSize: 14, fontWeight: 700 }}>
-              {lang === 'ar' ? 'لم تقم بربط أي قناة سوشيال ميديا بعد' : 'No social channels connected yet'}
-            </div>
-            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-              {lang === 'ar'
-                ? 'اربط صفحات فيسبوك وإنستجرام وX ولينكدإن وتيك توك ويوتيوب لتبدأ النشر والجدولة من مكان واحد.'
-                : 'Connect Facebook, Instagram, X, LinkedIn, TikTok, or YouTube to publish and schedule from one place.'}
-            </p>
-            {mayManageChannels ? (
-              <button className="btn btn-primary btn-sm" onClick={() => onNavigate('channels')}>
-                <Plus size={14} /> {t.actions.addChannel}
-              </button>
-            ) : null}
+        <div className="stat">
+          <div className="stat-label">{t.overview.monthlyReach}</div>
+          <div className="kpi-value tabular">
+            <CountUp value={totalReach} format={fmtCompact} />
           </div>
-        ) : (
-          <div className="grid-3">
-            {accounts.map((acc) => {
-              const meta = PLATFORMS[acc.platform];
-              return (
-                <div key={acc.id} className="channel-tile">
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <PlatformBadge platform={acc.platform} lang={lang} />
-                    <span className={`status-pill status-${acc.status}`}>
-                      {t.channels[acc.status]}
-                    </span>
-                  </div>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 14.5 }}>{acc.displayName}</div>
-                    <div className="mono handle-ltr" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      {acc.handle}
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                      gap: 8,
-                      paddingTop: 10,
-                      borderTop: '1px solid var(--border-hairline)',
-                    }}
-                  >
-                    <div>
-                      <div className="tabular" style={{ fontWeight: 700, fontSize: 14.5 }}>
-                        {fmtCompact(acc.followersCount)}
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.followers}</div>
-                    </div>
-                    <div>
-                      <div className="tabular" style={{ fontWeight: 700, fontSize: 14.5 }}>
-                        {fmtCompact(acc.monthlyReach)}
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.reach}</div>
-                    </div>
-                    <div>
-                      <div
-                        className="tabular"
-                        style={{ fontWeight: 700, fontSize: 14.5, color: meta.color === '#1E293B' ? 'var(--text-primary)' : meta.color }}
-                      >
-                        {acc.engagementRate.toFixed(1)}%
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.overview.engagement}</div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+          <div className="stat-note">
+            {isAr ? `${publishedPosts.length} منشور اتنشر` : `${publishedPosts.length} published`}
           </div>
-        )}
+        </div>
+        <div className="stat">
+          <div className="stat-label">{t.overview.avgEngagement}</div>
+          <div className="kpi-value tabular">
+            <CountUp value={avgEngagement} format={(n) => `${n.toFixed(1)}%`} />
+          </div>
+          <div className="stat-note">
+            {totalInteractions > 0
+              ? `${fmtCompact(totalInteractions)} ${isAr ? 'تفاعل' : 'interactions'}`
+              : isAr ? 'بحسب قنواتك' : 'From your channels'}
+          </div>
+        </div>
+        <div className="stat">
+          <div className="stat-label">{t.overview.scheduledQueue}</div>
+          <div className="kpi-value tabular">
+            <CountUp value={scheduledPosts.length} />
+          </div>
+          <div className="stat-note">
+            {isAr ? `${pendingPosts.length} مستني موافقة` : `${pendingPosts.length} waiting for approval`}
+          </div>
+        </div>
       </section>
 
       {/* Queue + Approvals & Activity */}
@@ -380,6 +290,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       <PlatformBadge key={pl} platform={pl} lang={lang} compact />
                     ))}
                   </div>
+                  <ApprovalNote post={post} lang={lang} />
                 </div>
               ))}
             </div>
@@ -422,6 +333,53 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         </section>
       </div>
+
+      <section className="card card-pad">
+        <div className="card-header">
+          <h2 className="card-title">{t.overview.connectedChannels}</h2>
+          {mayManageChannels && accounts.length ? (
+            <button className="btn btn-subtle btn-sm" onClick={() => onNavigate('channels')}>
+              {t.actions.addChannel}
+            </button>
+          ) : null}
+        </div>
+        {accounts.length === 0 ? (
+          <div className="empty-state-box">
+            <p style={{ margin: 0, fontSize: 14.5, color: 'var(--text-secondary)' }}>
+              {isAr ? 'لسه ما ربطتش أي قناة. اربط أول صفحة عشان تبدأ تنشر.' : 'No channels yet. Link your first page to start publishing.'}
+            </p>
+            {mayManageChannels ? (
+              <button className="btn btn-primary btn-sm" onClick={() => onNavigate('channels')}>
+                <Plus size={14} /> {t.actions.addChannel}
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="channel-grid">
+            {accounts.map((acc) => (
+              <div key={acc.id} className="channel-tile">
+                <span className="platform-tile" style={{ background: ['x', 'tiktok'].includes(acc.platform) ? 'var(--bg-subtle)' : PLATFORMS[acc.platform].softBg }}>
+                  <PlatformIcon platform={acc.platform} size={20} />
+                </span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="ellipsis" style={{ fontWeight: 600, fontSize: 14.5 }}>{acc.displayName}</div>
+                  {acc.status === 'connected' ? (
+                    <div className="tabular" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                      {fmtCompact(acc.followersCount)} {t.overview.followers}
+                    </div>
+                  ) : (
+                    <span className={`status-pill status-${acc.status}`}>{t.channels[acc.status]}</span>
+                  )}
+                </div>
+                <div style={{ textAlign: 'end' }}>
+                  <div className="tabular" style={{ fontWeight: 600, fontSize: 14.5 }}>{acc.engagementRate.toFixed(1)}%</div>
+                  <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{t.overview.engagement}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </>
   );
 };

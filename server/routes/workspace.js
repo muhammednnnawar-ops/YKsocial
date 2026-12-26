@@ -31,6 +31,7 @@ import {
   scope,
 } from '../db.js';
 import { replyToMetaInboxItem, syncMetaInbox } from '../metaInbox.js';
+import { CLIENT_APPROVED } from './approvals.js';
 import { decryptStoredToken, hashToken, openText, parseWebhookUrl, postWebhook, sealText } from '../security.js';
 
 const POST_FORMATS = ['post', 'carousel', 'reel', 'story'];
@@ -58,6 +59,8 @@ function cleanMediaUrls(raw, fallbackUrl = '') {
 // Editors prepare posts; scheduling and publishing need someone with the "publish" permission
 const EDITOR_STATUSES = ['draft', 'pending_approval'];
 const mayPublish = (ws) => ROLE_PERMISSIONS[ws.role].includes('publish');
+const needsDate = (res) =>
+  res.status(400).json({ error: 'Set a publish date first', code: 'post/needs-date' });
 const needsApprover = (res) =>
   res.status(403).json({ error: 'Your role can prepare posts and send them for approval only', code: 'workspace/needs-approver' });
 
@@ -577,6 +580,7 @@ export function registerWorkspaceRoutes(app) {
       const now = new Date().toISOString();
       const safeStatus = ['draft', 'pending_approval', 'scheduled'].includes(status) ? status : 'draft';
       if (safeStatus === 'scheduled' && !mayPublish(req.ws)) return needsApprover(res);
+      if (safeStatus === 'scheduled' && !toIsoDateOrNull(scheduledAt)) return needsDate(res);
       const cleanUrls = cleanMediaUrls(mediaUrls, mediaUrl);
       const primaryMediaUrl = String(mediaUrl || cleanUrls[0] || '').slice(0, 500);
       const safeFormat = oneOf(postFormat, POST_FORMATS, cleanUrls.length > 1 ? 'carousel' : 'post');
@@ -643,6 +647,8 @@ export function registerWorkspaceRoutes(app) {
         if (p.status === 'scheduled' || nextStatus === 'scheduled') return needsApprover(res);
         if (!EDITOR_STATUSES.includes(nextStatus)) nextStatus = 'draft';
       }
+      const nextDate = scheduledAt !== undefined ? toIsoDateOrNull(scheduledAt) : p.scheduled_at;
+      if (nextStatus === 'scheduled' && EDITOR_STATUSES.includes(p.status) && !nextDate) return needsDate(res);
       const nextMediaUrlsJson =
         mediaUrls !== undefined
           ? JSON.stringify(cleanMediaUrls(mediaUrls, mediaUrl !== undefined ? mediaUrl : p.media_url))
@@ -653,6 +659,13 @@ export function registerWorkspaceRoutes(app) {
           : mediaUrls !== undefined
             ? cleanMediaUrls(mediaUrls)[0] || ''
             : p.media_url;
+      // A client's answer is about the text and media they saw, and a resubmitted draft starts a new round
+      const noteIsStale =
+        (p.status === 'draft' && nextStatus === 'pending_approval') ||
+        (String(p.approval_note || '').startsWith(CLIENT_APPROVED) &&
+          ((content !== undefined && String(content).slice(0, 5000) !== p.content) ||
+            (mediaUrl !== undefined && nextPrimaryMedia !== (p.media_url || '')) ||
+            (mediaUrls !== undefined && nextMediaUrlsJson !== (p.media_urls_json || '[]'))));
       const now = new Date().toISOString();
       const [updated] = await pool.query(
         `UPDATE posts SET title=?, content=?, platforms_json=?, status=?, scheduled_at=?, media_url=?, media_urls_json=?, media_type=?, post_format=?, hashtags_json=?, campaign=?, first_comment=?, approval_note=?, channel_ids_json=?, platform_overrides_json=?, updated_at=?
@@ -662,7 +675,7 @@ export function registerWorkspaceRoutes(app) {
           content !== undefined ? String(content).slice(0, 5000) : p.content,
           JSON.stringify(validPl),
           nextStatus,
-          scheduledAt !== undefined ? toIsoDateOrNull(scheduledAt) : p.scheduled_at,
+          nextDate,
           nextPrimaryMedia,
           nextMediaUrlsJson,
           oneOf(mediaType, MEDIA_TYPES, p.media_type),
@@ -670,7 +683,7 @@ export function registerWorkspaceRoutes(app) {
           Array.isArray(hashtags) ? JSON.stringify(hashtags.slice(0, 30)) : p.hashtags_json,
           campaign !== undefined ? String(campaign).slice(0, 100) : p.campaign,
           firstComment !== undefined ? String(firstComment).slice(0, 1000) : p.first_comment,
-          approvalNote !== undefined ? String(approvalNote).slice(0, 500) : p.approval_note,
+          approvalNote !== undefined ? String(approvalNote).slice(0, 500) : noteIsStale ? '' : p.approval_note,
           channelIds !== undefined ? JSON.stringify(cleanChannelIds(channelIds)) : p.channel_ids_json,
           platformOverrides !== undefined ? JSON.stringify(cleanPlatformOverrides(platformOverrides)) : p.platform_overrides_json || '{}',
           now,

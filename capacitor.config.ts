@@ -6,7 +6,7 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   android: {
     allowMixedContent: false,
-    backgroundColor: '#111317',
+    backgroundColor: '#232a4f',
     captureInput: true,
     webContentsDebuggingEnabled: false,
   },
@@ -14,7 +14,7 @@ const config: CapacitorConfig = {
     StatusBar: {
       overlaysWebView: false,
       style: 'DARK',
-      backgroundColor: '#111317',
+      backgroundColor: '#232a4f',
     },
   },
 };

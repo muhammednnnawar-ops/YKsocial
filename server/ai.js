@@ -23,6 +23,13 @@ export async function getActiveGeminiModel() {
   return process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 }
 
+// AI text loves the long dash, and this app never publishes one
+export const withoutLongDashes = (text) =>
+  text
+    .replace(/(?<=\d)\s*\u2014\s*(?=\d)/g, '-')
+    .replace(/(^|\\n|")\s*\u2014\s*/g, '$1- ')
+    .replace(/\s*\u2014\s*/g, (dash, at, all) => (/[\u0600-\u06ff]\W*$/.test(all.slice(Math.max(0, at - 6), at)) ? '، ' : ', '));
+
 // Returns null when Gemini did not give a usable answer
 export async function generateWithGemini(promptText) {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -44,7 +51,7 @@ export async function generateWithGemini(promptText) {
     }
     const data = await resp.json();
     const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    return raw ? safeJsonParse(raw, null) : null;
+    return raw ? safeJsonParse(withoutLongDashes(raw), null) : null;
   } catch (err) {
     console.error('Gemini request failed:', err?.name || 'error');
     return null;

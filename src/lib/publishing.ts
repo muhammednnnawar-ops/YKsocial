@@ -12,6 +12,9 @@ export interface PublishResponse {
 }
 
 export const canPublish = (post: SocialPost) => ['draft', 'scheduled', 'failed', 'partial'].includes(post.status);
+/** True for a date that has not passed. */
+export const isUpcoming = (date?: string) => Boolean(date) && new Date(date as string).getTime() > Date.now();
+export const hasUpcomingDate = (post: SocialPost) => isUpcoming(post.scheduledAt);
 export const canEdit = (post: SocialPost) => post.status !== 'published' && post.status !== 'publishing';
 
 /** True when the channel has a working way to publish. */
@@ -96,6 +99,7 @@ const ERROR_TEXT: Record<string, string> = {
   maintenance: 'التطبيق في صيانة دلوقتي. جرّب تاني بعد شوية',
   'post/needs-approval': 'المنشور لازم يتوافق عليه قبل النشر',
   'post/publishing': 'المنشور بيتنشر دلوقتي',
+  'post/needs-date': 'المنشور محتاج ميعاد نشر الأول',
   'post/published': 'المنشور اتنشر قبل كده',
   'post/locked': 'المنشور اتنشر أو بيتنشر دلوقتي، مينفعش يتعدل',
 };

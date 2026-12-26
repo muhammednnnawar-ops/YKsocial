@@ -143,7 +143,7 @@ export async function openInAppAuth(url: string): Promise<void> {
       await Browser.open({
         url,
         presentationStyle: 'popover',
-        toolbarColor: isLight ? '#F6F3ED' : '#181B22',
+        toolbarColor: isLight ? '#eef1f7' : '#10141f',
       });
       return;
     } catch {
@@ -188,7 +188,7 @@ export async function syncNativeStatusBar(theme: ThemeMode): Promise<void> {
     });
     if (Capacitor.getPlatform() === 'android') {
       await StatusBar.setBackgroundColor({
-        color: theme === 'dark' ? '#0B0E14' : '#F5F5F2',
+        color: theme === 'dark' ? '#10141f' : '#eef1f7',
       });
     }
   } catch {
