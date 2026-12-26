@@ -497,6 +497,15 @@ test('external client approval link reviews, approves, requests edits, and revok
   assert.equal(reqEdit.json.status, 'draft');
   assert.ok(reqEdit.json.approvalNote.includes('Ahmed'));
 
+  // Back with the team, the draft is out of the client's sight and reach
+  assert.equal((await call('GET', `/api/public/review/${rawToken}`)).json.posts.length, 0);
+  const early = await call('POST', `/api/public/review/${rawToken}/posts/${postId}`, { body: { decision: 'approve' } });
+  assert.equal(early.status, 404, 'a draft cannot be approved');
+  const note = async () => (await db.query('SELECT approval_note FROM posts WHERE id = ?', [postId]))[0][0].approval_note;
+  assert.ok((await note()).includes('499'), 'the team can read what to change');
+  assert.equal((await u.patch(`/api/posts/${postId}`, { content: 'Price 499', status: 'pending_approval' })).status, 200);
+  assert.equal(await note(), '', 'a new round starts clean');
+
   // Client approves
   const approved = await call('POST', `/api/public/review/${rawToken}/posts/${postId}`, {
     body: { decision: 'approve', clientName: 'Ahmed', note: 'Looks great!' },
@@ -507,6 +516,39 @@ test('external client approval link reviews, approves, requests edits, and revok
   // Revoking immediately invalidates the link
   assert.equal((await u.delete(`/api/approvals/links/${created.json.id}`)).status, 200);
   assert.equal((await call('GET', `/api/public/review/${rawToken}`)).status, 404);
+});
+
+test('a client approval never publishes at once and never schedules without a date', async () => {
+  const u = await signUp();
+  const businessId = await u.business('Dates Client');
+  const link = await u.post('/api/approvals/links', { businessId });
+  const token = new URL(link.json.url).searchParams.get('review');
+  const approve = (id) => call('POST', `/api/public/review/${token}/posts/${id}`, { body: { decision: 'approve', clientName: 'Mona' } });
+  const row = async (id) => (await db.query('SELECT status, approval_note FROM posts WHERE id = ?', [id]))[0][0];
+
+  const undated = await u.draft({ businessId, status: 'pending_approval' });
+  const overdue = await u.draft({ businessId, status: 'pending_approval', scheduledAt: PAST });
+  for (const id of [undated, overdue]) {
+    const res = await approve(id);
+    assert.equal(res.status, 200);
+    assert.equal(res.json.status, 'pending_approval');
+    assert.equal((await row(id)).status, 'pending_approval');
+    assert.ok((await row(id)).approval_note.includes('Mona'), 'the approval is kept');
+  }
+  const seen = await call('GET', `/api/public/review/${token}`);
+  assert.deepEqual(seen.json.posts.map((p) => p.clientApproved), [true, true]);
+
+  // The team side has the same rule, and picking a date finishes the job
+  const refused = await u.patch(`/api/posts/${undated}`, { status: 'scheduled' });
+  assert.equal(refused.json.code, 'post/needs-date');
+  assert.equal((await u.post('/api/posts', { title: 't', content: 'c', platforms: ['x'], businessId, status: 'scheduled' })).status, 400);
+  const scheduledAt = new Date(Date.now() + 86400_000).toISOString();
+  assert.equal((await u.patch(`/api/posts/${undated}`, { status: 'scheduled', scheduledAt })).status, 200);
+  assert.ok((await row(undated)).approval_note.includes('Mona'), 'a new date keeps the approval');
+
+  // Changing the text after the approval drops it
+  await u.patch(`/api/posts/${overdue}`, { content: 'something else' });
+  assert.equal((await row(overdue)).approval_note, '');
 });
 
 test('crisis pause holds scheduled posts for a business until resumed', async () => {
@@ -623,7 +665,7 @@ test('smart content queue avoids collisions, optimal times respond, and AI rewri
     scheduledAt: slot1.json.nextSlotIso,
   });
 
-  // Request next open slot again — must skip the occupied time!
+  // Request next open slot again, must skip the occupied time!
   const slot2 = await u.post('/api/queue/next-slot', { businessId: bizId });
   assert.equal(slot2.status, 200);
   assert.ok(slot2.json.nextSlotIso);

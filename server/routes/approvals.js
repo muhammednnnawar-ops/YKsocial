@@ -21,6 +21,7 @@ const reviewLimiter = (req, res, next) => {
   next();
 };
 const DEFAULT_LINK_TTL_DAYS = 14;
+export const CLIENT_APPROVED = 'موافقة العميل';
 
 async function findActiveLinkByToken(rawToken) {
   const token = String(rawToken || '').trim();
@@ -132,13 +133,13 @@ export function registerApprovalRoutes(app) {
     const [postRows] = link.business_id
       ? await pool.query(
           `SELECT id, title, content, platforms_json, status, scheduled_at, media_url, media_urls_json, media_type, post_format, hashtags_json, campaign, first_comment, approval_note, platform_overrides_json, created_at
-           FROM posts WHERE owner_id = ? AND business_id = ? AND status IN ('pending_approval', 'scheduled', 'draft')
+           FROM posts WHERE owner_id = ? AND business_id = ? AND status IN ('pending_approval', 'scheduled')
            ORDER BY COALESCE(scheduled_at, created_at) ASC LIMIT 60`,
           [link.owner_id, link.business_id]
         )
       : await pool.query(
           `SELECT id, title, content, platforms_json, status, scheduled_at, media_url, media_urls_json, media_type, post_format, hashtags_json, campaign, first_comment, approval_note, platform_overrides_json, created_at
-           FROM posts WHERE owner_id = ? AND status IN ('pending_approval', 'scheduled', 'draft')
+           FROM posts WHERE owner_id = ? AND status IN ('pending_approval', 'scheduled')
            ORDER BY COALESCE(scheduled_at, created_at) ASC LIMIT 60`,
           [link.owner_id]
         );
@@ -167,6 +168,7 @@ export function registerApprovalRoutes(app) {
         campaign: r.campaign || undefined,
         firstComment: r.first_comment || undefined,
         approvalNote: r.approval_note || undefined,
+        clientApproved: String(r.approval_note || '').startsWith(CLIENT_APPROVED),
         platformOverrides: safeJsonParse(r.platform_overrides_json, {}),
         createdAt: r.created_at,
       })),
@@ -185,27 +187,31 @@ export function registerApprovalRoutes(app) {
 
     const [rows] = link.business_id
       ? await pool.query(
-          "SELECT * FROM posts WHERE id = ? AND owner_id = ? AND business_id = ? AND status IN ('pending_approval', 'scheduled', 'draft') LIMIT 1",
+          "SELECT * FROM posts WHERE id = ? AND owner_id = ? AND business_id = ? AND status IN ('pending_approval', 'scheduled') LIMIT 1",
           [req.params.postId, link.owner_id, link.business_id]
         )
       : await pool.query(
-          "SELECT * FROM posts WHERE id = ? AND owner_id = ? AND status IN ('pending_approval', 'scheduled', 'draft') LIMIT 1",
+          "SELECT * FROM posts WHERE id = ? AND owner_id = ? AND status IN ('pending_approval', 'scheduled') LIMIT 1",
           [req.params.postId, link.owner_id]
         );
     const post = rows[0];
     if (!post) return res.status(404).json({ error: 'Post not found or already published' });
 
-    const nextStatus = decision === 'approve' ? 'scheduled' : 'draft';
+    const now = new Date().toISOString();
+    // Without a date ahead the approval is recorded and the team picks the date. Scheduling it here would publish it at once, or never.
+    const dated = Boolean(post.scheduled_at) && (post.status === 'scheduled' || post.scheduled_at > now);
+    const nextStatus = decision !== 'approve' ? 'draft' : dated ? 'scheduled' : 'pending_approval';
     const stampedNote =
       decision === 'approve'
-        ? `✅ موافقة العميل (${clientName})${note ? `: ${note}` : ''}`
-        : `✏️ طلب تعديل (${clientName})${note ? `: ${note}` : ''}`;
-    const now = new Date().toISOString();
+        ? `${CLIENT_APPROVED} (${clientName})${note ? `: ${note}` : ''}`
+        : `طلب تعديل (${clientName})${note ? `: ${note}` : ''}`;
 
-    await pool.query(
-      'UPDATE posts SET status = ?, approval_note = ?, updated_at = ? WHERE id = ? AND owner_id = ?',
-      [nextStatus, stampedNote.slice(0, 500), now, post.id, link.owner_id]
+    const [updated] = await pool.query(
+      'UPDATE posts SET status = ?, approval_note = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND status = ?',
+      [nextStatus, stampedNote.slice(0, 500), now, post.id, link.owner_id, post.status]
     );
+    // It was published or changed a moment ago
+    if (!updated.affectedRows) return res.status(409).json({ error: 'This post has just changed. Refresh the page', code: 'post/locked' });
     await pool.query(
       `INSERT INTO activity_logs (id, owner_id, business_id, action, summary, platforms_json, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -220,6 +226,6 @@ export function registerApprovalRoutes(app) {
       ]
     );
 
-    res.json({ ok: true, status: nextStatus, approvalNote: stampedNote });
+    res.json({ ok: true, status: nextStatus, approvalNote: stampedNote, clientApproved: decision === 'approve' });
   });
 }
