@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowLeft, ArrowRight, Download, Globe, Moon, Send, Sun } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, ArrowRight, Download, Globe, Menu, Moon, Send, Sun, X } from 'lucide-react';
 import { PLATFORM_LIST, type Language, type PlatformId, type ThemeMode } from '../types/social';
 import { Logo, LogoMark } from './Logo';
 import { PlatformIcon } from './PlatformBadge';
@@ -31,6 +31,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 }) => {
   const isAr = lang === 'ar';
   const tr = (ar: string, en: string) => (isAr ? ar : en);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = () => setMenuOpen(false);
+  const themeLabel = theme === 'light' ? tr('الوضع الداكن', 'Dark mode') : tr('الوضع الفاتح', 'Light mode');
+  const ThemeIcon = theme === 'light' ? Moon : Sun;
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMenuOpen(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
+
+  const links = (
+    <>
+      <a href="#features" onClick={closeMenu}>{tr('المميزات', 'Features')}</a>
+      <a href="#mobile-app" onClick={closeMenu}>{tr('تطبيق الأندرويد', 'Android app')}</a>
+      <a href="https://novelallin.com" target="_blank" rel="noopener noreferrer" onClick={closeMenu}>
+        {tr('عن Novel', 'About Novel')}
+      </a>
+    </>
+  );
   const Arrow = isAr ? ArrowLeft : ArrowRight;
   const days = isAr ? ['س', 'ح', 'ن', 'ث', 'ر', 'خ', 'ج'] : ['S', 'S', 'M', 'T', 'W', 'T', 'F'];
 
@@ -71,11 +92,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <header className="wrap landing-nav">
           <Logo size={38} />
           <nav aria-label={tr('أقسام الصفحة', 'Page sections')}>
-            <a href="#features">{tr('المميزات', 'Features')}</a>
-            <a href="#mobile-app">{tr('تطبيق الأندرويد', 'Android app')}</a>
-            <a href="https://novelallin.com" target="_blank" rel="noopener noreferrer">
-              {tr('عن Novel', 'About Novel')}
-            </a>
+            {links}
           </nav>
           <div className="landing-nav-actions">
             <button type="button" className="icon-btn" onClick={onToggleLang} aria-label={tr('English', 'العربية')}>
@@ -85,14 +102,49 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               type="button"
               className="icon-btn"
               onClick={onToggleTheme}
-              aria-label={theme === 'light' ? tr('الوضع الداكن', 'Dark mode') : tr('الوضع الفاتح', 'Light mode')}
+              aria-label={themeLabel}
             >
-              {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
+              <ThemeIcon size={17} />
             </button>
             <button id="landing-signin-btn" type="button" className="btn btn-subtle btn-sm" onClick={onOpenSignIn}>
               {tr('تسجيل الدخول', 'Sign in')}
             </button>
           </div>
+          <button
+            id="landing-menu-btn"
+            type="button"
+            className="icon-btn"
+            onClick={() => setMenuOpen((open) => !open)}
+            aria-expanded={menuOpen}
+            aria-controls="landing-menu"
+            aria-label={menuOpen ? tr('قفل القايمة', 'Close menu') : tr('فتح القايمة', 'Open menu')}
+          >
+            {menuOpen ? <X size={20} /> : <Menu size={20} />}
+          </button>
+          {menuOpen ? (
+            <>
+              <div className="landing-menu-backdrop" onClick={closeMenu} />
+              <div id="landing-menu" className="landing-menu">
+                <nav aria-label={tr('أقسام الصفحة', 'Page sections')}>{links}</nav>
+                <div className="landing-menu-group">
+                  <button type="button" onClick={onToggleLang}>
+                    <Globe size={18} /> {tr('English', 'العربية')}
+                  </button>
+                  <button type="button" onClick={onToggleTheme}>
+                    <ThemeIcon size={18} /> {themeLabel}
+                  </button>
+                </div>
+                <div className="landing-menu-actions">
+                  <button type="button" className="btn btn-emerald" onClick={() => { closeMenu(); onOpenSignUp(); }}>
+                    {tr('إنشاء حساب', 'Sign up')}
+                  </button>
+                  <button id="landing-menu-signin" type="button" className="btn btn-subtle" onClick={() => { closeMenu(); onOpenSignIn(); }}>
+                    {tr('تسجيل الدخول', 'Sign in')}
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : null}
         </header>
 
         <section className="wrap landing-hero">
